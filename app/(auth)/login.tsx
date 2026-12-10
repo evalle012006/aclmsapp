@@ -1,0 +1,101 @@
+import { Text } from "@/components/AppText";
+import { BigButton } from "@/components/ui";
+import { useAuth } from "@/context/AuthContext";
+import { getErrorMessage } from "@/services/api";
+import { loginStaff } from "@/services/auth-service";
+import { getLastIdentifier, setLastIdentifier } from "@/services/auth-storage";
+import { router } from "expo-router";
+import { useEffect, useState } from "react";
+import { KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+
+// Loan Officers and Branch Managers are the phase 1 audience (lms role.rep 4 and 3).
+const ALLOWED_REPS = [3, 4];
+
+export default function LoginScreen() {
+  const { signIn } = useAuth();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    getLastIdentifier().then((v) => v && setEmail(v));
+  }, []);
+
+  async function handleLogin() {
+    if (!email.trim() || !password) {
+      setError("Enter your email and password.");
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await loginStaff({ email, password });
+      if (!res.success || !res.user) {
+        setError(res.message ?? "Email or password is incorrect.");
+        return;
+      }
+      const { token, refreshToken, ...user } = res.user;
+      if (!ALLOWED_REPS.includes(user.role?.rep)) {
+        setError("This app is for Loan Officers and Branch Managers.");
+        return;
+      }
+      if (user.mustChangePassword) {
+        // ASSUMPTION: password change stays on the web app for now.
+        setError("Please change your password on the LMS website first, then sign in here.");
+        return;
+      }
+      await setLastIdentifier(email.trim());
+      await signIn(token, refreshToken ?? null, user);
+      router.replace("/(app)/(tabs)/collection");
+    } catch (e) {
+      setError(getErrorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <SafeAreaView className="flex-1 bg-white">
+      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <ScrollView contentContainerClassName="flex-grow justify-center px-6 py-10" keyboardShouldPersistTaps="handled">
+          <Text className="text-3xl font-bold text-gray-900">AC LMS</Text>
+          <Text className="text-lg text-gray-600 mt-1 mb-8">Sign in with your LMS account</Text>
+
+          <Text className="text-base font-semibold text-gray-800 mb-2">Email</Text>
+          <TextInput
+            value={email}
+            onChangeText={setEmail}
+            autoCapitalize="none"
+            autoComplete="email"
+            keyboardType="email-address"
+            textContentType="username"
+            className="min-h-[56px] rounded-2xl border border-gray-300 px-4 text-lg text-gray-900 mb-5"
+            placeholder="name@ambercashph.com"
+            placeholderTextColor="#9ca3af"
+          />
+
+          <Text className="text-base font-semibold text-gray-800 mb-2">Password</Text>
+          <TextInput
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry
+            autoComplete="password"
+            textContentType="password"
+            onSubmitEditing={handleLogin}
+            className="min-h-[56px] rounded-2xl border border-gray-300 px-4 text-lg text-gray-900 mb-5"
+          />
+
+          {!!error && (
+            <View className="bg-red-50 border border-red-200 rounded-2xl p-4 mb-5" accessibilityRole="alert">
+              <Text className="text-red-700 text-base">{error}</Text>
+            </View>
+          )}
+
+          <BigButton label="Sign in" onPress={handleLogin} loading={loading} />
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
