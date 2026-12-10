@@ -16,6 +16,7 @@ export default function AppLayout() {
       }}
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="group/[groupId]" options={{ title: "Group" }} />
     </Stack>
   );
 }
