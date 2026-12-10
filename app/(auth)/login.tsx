@@ -6,7 +6,7 @@ import { loginStaff } from "@/services/auth-service";
 import { getLastIdentifier, setLastIdentifier } from "@/services/auth-storage";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from "react-native";
+import { Image, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 // Loan Officers and Branch Managers are the phase 1 audience (lms role.rep 4 and 3).
@@ -48,7 +48,7 @@ export default function LoginScreen() {
       }
       await setLastIdentifier(email.trim());
       await signIn(token, refreshToken ?? null, user);
-      router.replace("/(app)/(tabs)/collection");
+      router.replace("/(app)/(tabs)");
     } catch (e) {
       setError(getErrorMessage(e));
     } finally {
@@ -60,6 +60,9 @@ export default function LoginScreen() {
     <SafeAreaView className="flex-1 bg-white">
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <ScrollView contentContainerClassName="flex-grow justify-center px-6 py-10" keyboardShouldPersistTaps="handled">
+          <View className="items-center mb-8">
+            <Image source={require("../../assets/images/logo.png")} style={{ width: 112, height: 112 }} resizeMode="contain" accessibilityLabel="AmberCash" />
+          </View>
           <Text className="text-3xl font-bold text-gray-900">AC LMS</Text>
           <Text className="text-lg text-gray-600 mt-1 mb-8">Sign in with your LMS account</Text>
 

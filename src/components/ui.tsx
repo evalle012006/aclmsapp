@@ -82,7 +82,7 @@ export function Pill({ label, tone }: { label: string; tone: "good" | "warn" | "
 }
 
 // Tabs screens hidden from the tab bar have no back arrow by default.
-export function BackButton({ fallback = "/(app)/(tabs)/collection" as Href }: { fallback?: Href }) {
+export function BackButton({ fallback = "/(app)/(tabs)" as Href }: { fallback?: Href }) {
   return (
     <Pressable
       onPress={() => (router.canGoBack() ? router.back() : router.replace(fallback))}

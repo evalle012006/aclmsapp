@@ -24,6 +24,7 @@ export default function TabsLayout() {
         tabBarStyle: { paddingTop: 6 },
       }}
     >
+      <Tabs.Screen name="index" options={{ title: "Home", tabBarIcon: tabIcon("home", "home-outline") }} />
       <Tabs.Screen name="collection" options={{ title: "Collection", tabBarIcon: tabIcon("cash", "cash-outline") }} />
       <Tabs.Screen name="profile" options={{ title: "Profile", tabBarIcon: tabIcon("person-circle", "person-circle-outline") }} />
     </Tabs>

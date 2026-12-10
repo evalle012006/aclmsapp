@@ -18,6 +18,7 @@ export interface StaffUser {
   transactionType?: "daily" | "weekly";
   loNo?: number;
   mustChangePassword?: boolean;
+  profile?: string | null; // storage key of the photo; shown via /signed-url
 }
 
 export interface StaffLoginResponse {

@@ -11,5 +11,5 @@ export default function Index() {
       </View>
     );
   }
-  return <Redirect href={isSignedIn ? "/(app)/(tabs)/collection" : "/(auth)/login"} />;
+  return <Redirect href={isSignedIn ? "/(app)/(tabs)" : "/(auth)/login"} />;
 }
