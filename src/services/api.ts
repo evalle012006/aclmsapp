@@ -2,7 +2,8 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from "axios";
 import Constants from "expo-constants";
 import { getToken, getRefreshToken, setAccessToken, setRefreshToken, clearToken } from "./auth-storage";
 
-const baseURL = Constants.expoConfig?.extra?.apiBaseUrl as string;
+// EXPO_PUBLIC_API_BASE_URL (e.g. in .env.local) overrides app.json for local testing.
+const baseURL = (process.env.EXPO_PUBLIC_API_BASE_URL || Constants.expoConfig?.extra?.apiBaseUrl) as string;
 
 export const api = axios.create({
   baseURL,
