@@ -1,0 +1,236 @@
+import moment from "moment";
+import * as engine from "@/lib/lor-engine";
+import { LOR_DAILY_REMARKS, LOR_WEEKLY_REMARKS } from "@/lib/constants";
+import type { LorMode } from "@/services/lor";
+
+// Thin bridge to the shared lms LOR engine (src/lib is synced from lms; do not edit it here).
+// It plays the role of the web page's React state: the same ctx objects the web pages
+// pass when NEXT_PUBLIC_LOR_ENGINE=shared.
+
+const E: any = engine;
+const deps = E.lmsLorDeps;
+
+export type Row = Record<string, any>;
+export interface RemarkOption {
+  label: string;
+  value: string;
+}
+
+export const remarksFor = (mode: LorMode): RemarkOption[] => (mode === "daily" ? LOR_DAILY_REMARKS : LOR_WEEKLY_REMARKS);
+
+// Page state the engine reads or changes (web: editMode, prevDraft, hasGroupLeader, ...).
+export interface SheetState {
+  mode: LorMode;
+  date: string; // date shown
+  currentDate: string; // LMS system date
+  currentTime: string;
+  currentUser: any;
+  currentGroup: any;
+  transactionSettings: any;
+  csfEnabled: boolean;
+  last5DaysOfTheMonth: string[];
+  isWeekend: boolean;
+  isHoliday: boolean;
+  editMode: boolean;
+  groupSummaryIsClose: boolean;
+  hasGroupLeader: boolean;
+  hasDraft: boolean;
+  prevDraft: boolean;
+  loan: any;
+  groupClients: Row[]; // rows before blank slots / totals (web: redux cashCollectionGroup)
+  data: Row[]; // rows shown (web: data)
+}
+
+// date-utils.getLastFiveWeekdaysOfMonth from lms.
+export function lastFiveWeekdays(date: string, holidays: string[]): string[] {
+  const out: string[] = [];
+  const day = moment(date).endOf("month");
+  while (out.length < 5) {
+    if (day.day() !== 0 && day.day() !== 6 && !holidays.includes(day.format("MM-DD"))) out.push(day.format("YYYY-MM-DD"));
+    day.subtract(1, "days");
+  }
+  return out.sort();
+}
+
+export const dayNameOf = (s: SheetState) => moment(s.date || s.currentDate).format("dddd").toLowerCase();
+const isFilter = (s: SheetState) => s.date !== s.currentDate;
+const dateFilter = (s: SheetState) => (isFilter(s) ? s.date : null);
+
+const baseCtx = (s: SheetState) => ({
+  currentDate: s.currentDate,
+  currentTime: s.currentTime,
+  currentUser: s.currentUser,
+  currentGroup: s.currentGroup,
+  prevDraft: s.prevDraft,
+  editMode: s.editMode,
+  csfEnabled: s.csfEnabled,
+  transactionSettings: s.transactionSettings,
+  hasGroupLeader: s.hasGroupLeader,
+  dayName: dayNameOf(s),
+  last5DaysOfTheMonth: s.last5DaysOfTheMonth,
+});
+
+// web: useEffect on groupClients -> addBlankAndTotal
+export function withTotals(s: SheetState, clients: Row[]): Row[] {
+  const ctx = {
+    currentGroup: s.currentGroup,
+    currentDate: s.currentDate,
+    dateFilter: dateFilter(s),
+    filter: isFilter(s),
+    hasGroupLeader: s.hasGroupLeader,
+    csfEnabled: s.csfEnabled,
+    transactionSettings: s.transactionSettings,
+  };
+  const copy = JSON.parse(JSON.stringify(clients));
+  return s.mode === "daily"
+    ? E.createDailyTotals(ctx, deps).addBlankAndTotal(copy)
+    : E.createWeeklyTotals(ctx, deps).addBlankAndTotal(isFilter(s), copy);
+}
+
+// web: loadCashCollections, shared branch, then finishLorLoad.
+export function buildRows(s: SheetState, response: any): SheetState {
+  const type = isFilter(s) ? "filter" : "current";
+  const ctx: any = {
+    date: isFilter(s) ? s.date : undefined,
+    type,
+    currentDate: s.currentDate,
+    csfEnabledNow: s.csfEnabled,
+    transactionSettings: s.transactionSettings,
+    loanState: s.loan,
+  };
+  let built;
+  if (s.mode === "daily") {
+    built = E.buildDailyLorRows(response, ctx, deps);
+  } else {
+    built = E.buildWeeklyLorRows(response, { ...ctx, dayName: dayNameOf(s), isWeekend: s.isWeekend, isHoliday: s.isHoliday }, deps);
+  }
+  const fx = built.effects ?? {};
+  let next: SheetState = { ...s };
+  for (const k of ["editMode", "groupSummaryIsClose", "hasGroupLeader", "hasDraft", "prevDraft"] as const) {
+    if (k in fx) (next as any)[k] = fx[k];
+  }
+  // finishLorLoad: no entries before 8 AM (LMS time).
+  if (s.currentTime && parseInt(moment(s.currentTime, "h:mm:ss A").format("HH"), 10) < 8) {
+    next.editMode = false;
+    next.groupSummaryIsClose = true;
+  }
+  next.groupClients = built.rows;
+  next.data = withTotals(next, built.rows);
+  return next;
+}
+
+export type EntryType = "amount" | "mcbuCol" | "csfCol" | "remarks";
+
+export interface EntryOutcome {
+  state: SheetState;
+  messages: { level: string; text: string }[];
+  // Steps the web finishes in a dialog (close/offset, MCBU withdrawal). Not in the app yet.
+  needsWeb?: string;
+}
+
+// web: handlePaymentCollectionChange -> applyLorEntryResult
+export function changeEntry(s: SheetState, index: number, type: EntryType, value: any): EntryOutcome {
+  const ctx = {
+    data: s.data,
+    currentDate: s.currentDate,
+    currentGroup: s.currentGroup,
+    transactionSettings: s.transactionSettings,
+    csfEnabled: s.csfEnabled,
+    hasGroupLeader: s.hasGroupLeader,
+    prevDraft: s.prevDraft,
+    last5DaysOfTheMonth: s.last5DaysOfTheMonth,
+    dateFilter: dateFilter(s),
+    filter: isFilter(s),
+  };
+  const entry = s.mode === "daily" ? E.createDailyEntry(ctx, deps) : E.createWeeklyEntry(ctx, deps);
+  const result = entry.change(s.data, index, type, value);
+  const fx = result.effects ?? {};
+  if (fx.showRemarksModal || fx.showMcbuWithdrawalDrawer) {
+    return {
+      state: s,
+      messages: result.messages,
+      needsWeb: fx.showRemarksModal
+        ? "Closing or offsetting an account is not in the app yet. Please do it on the LMS website."
+        : "MCBU withdrawals are not in the app yet. Please do them on the LMS website.",
+    };
+  }
+  const next: SheetState = { ...s };
+  if ("editMode" in fx) next.editMode = fx.editMode;
+  if ("loan" in fx) next.loan = fx.loan;
+  if (result.data) {
+    // web: dispatch(setCashCollectionGroup(data)) -> useEffect re-adds blank slots and totals
+    next.groupClients = result.data;
+    next.data = withTotals(next, next.groupClients);
+  }
+  return { state: next, messages: result.messages };
+}
+
+export function validate(s: SheetState, draft: boolean): string[] {
+  const fn = s.mode === "daily" ? E.validateDailyLor : E.validateWeeklyLor;
+  return Array.from(fn(s.data, draft, baseCtx(s), deps) as Set<string>);
+}
+
+export function buildSave(s: SheetState, draft: boolean) {
+  const fn = s.mode === "daily" ? E.buildDailySavePayload : E.buildWeeklySavePayload;
+  return fn(s.data, draft, baseCtx(s), deps) as {
+    interestOnlyRows: Row[];
+    dataArr: Row[];
+    save: boolean;
+    prevDraftDate: string | null;
+    cashCollection: any;
+  };
+}
+
+// Same conditions as the web table's inputs (daily/weekly [uuid].js).
+export interface EditRules {
+  canTransact: boolean; // role, weekend, holiday, branch lock
+}
+
+const openForEntry = (cc: Row) => !cc?._id || cc?.reverted || cc.draft;
+
+export function canEditAmount(s: SheetState, r: EditRules, cc: Row) {
+  return (
+    r.canTransact &&
+    cc.status === "active" &&
+    cc.remarks?.value !== "offset-matured-pd" &&
+    !(cc.maturedPDPrevTransaction && cc.remarks?.value?.startsWith("offset")) &&
+    s.editMode &&
+    openForEntry(cc) &&
+    !cc?.dcmc &&
+    !cc?.mpdc &&
+    !cc?.maturedPD &&
+    (cc?.transferStr == null || cc?.transferStr == "-")
+  );
+}
+
+export function canEditMcbu(s: SheetState, cc: Row) {
+  return !!cc.allowMcbuCollection && !deps.isMaturedPdOffsetRow(cc) && s.editMode && openForEntry(cc) && !cc.disableMcbuCol;
+}
+
+export function canEditCsf(s: SheetState, r: EditRules, cc: Row) {
+  const ts = s.transactionSettings ?? {};
+  const allow =
+    s.csfEnabled &&
+    cc.groupLeader &&
+    ((cc.mcbu >= ts.minDailyMcbuWithdrawalGL && cc.loanCycle == 1) || (cc.mcbu >= 2000 && cc.loanCycle > 1));
+  return r.canTransact && cc.status === "active" && allow && !deps.isMaturedPdOffsetRow(cc) && s.editMode && openForEntry(cc) && !cc.disableCsfCol;
+}
+
+export function canEditRemarks(s: SheetState, r: EditRules, cc: Row) {
+  const rv = cc.remarks?.value as string | undefined;
+  return (
+    r.canTransact &&
+    !isFilter(s) &&
+    (cc.status === "active" || cc.status === "completed") &&
+    !s.groupSummaryIsClose &&
+    (cc.draft ||
+      s.editMode ||
+      openForEntry(cc) ||
+      (cc.status !== "tomorrow" && cc.status == "completed" && rv?.startsWith("reloaner")) ||
+      rv?.startsWith("collection-") ||
+      rv?.startsWith("offset-") ||
+      (cc.status == "completed" && !rv)) &&
+    (cc?.transferStr == null || cc?.transferStr == "-") &&
+    (cc.remarks !== "-" || cc.status === "completed")
+  );
+}

@@ -1,16 +1,430 @@
-import { EmptyState } from "@/components/StatusViews";
+import { Text } from "@/components/AppText";
+import { ListSkeleton } from "@/components/ListSkeleton";
+import { EmptyState, ErrorBanner } from "@/components/StatusViews";
+import { BigButton, Card, Pill } from "@/components/ui";
+import { useAuth } from "@/context/AuthContext";
+import { getErrorMessage } from "@/services/api";
+import {
+  getGroup,
+  getGroupCollection,
+  getLorSettings,
+  preSaveCollections,
+  saveCollection,
+  saveMcbuInterest,
+  type LorMode,
+} from "@/services/lor";
+import { peso } from "@/utils/format";
+import {
+  buildRows,
+  buildSave,
+  canEditAmount,
+  canEditCsf,
+  canEditMcbu,
+  canEditRemarks,
+  changeEntry,
+  lastFiveWeekdays,
+  remarksFor,
+  validate,
+  type EditRules,
+  type EntryType,
+  type RemarkOption,
+  type Row,
+  type SheetState,
+} from "@/utils/lor-sheet";
+import { Ionicons } from "@expo/vector-icons";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { View } from "react-native";
+import moment from "moment";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, TextInput, View } from "react-native";
 
-// Placeholder for the group collection sheet (doc: per-slot client rows).
-// Its row rules live in the lms web page today; see the open question on
-// moving them into an lms endpoint before building this screen.
+// Group collection sheet (web: transactions/{daily,weekly}-cash-collection/client/[uuid]).
+// Rows, entry rules, totals, checks and the save payload all come from the shared lms
+// LOR engine, so an entry here posts what the web would post.
+
+const dash = (v: any) => (v === undefined || v === null || v === "" || v === 0 ? "-" : String(v));
+const errText = (e: unknown) => {
+  const m = getErrorMessage(e);
+  return m === "Something went wrong. Please try again." && e instanceof Error ? e.message : m;
+};
+
 export default function GroupSheetScreen() {
-  const { name } = useLocalSearchParams<{ groupId: string; name?: string; date?: string }>();
+  const { groupId, name, date, mode: modeParam } = useLocalSearchParams<{ groupId: string; name?: string; date?: string; mode?: LorMode }>();
+  const { user } = useAuth();
+  const mode: LorMode = modeParam ?? user?.transactionType ?? "daily";
+
+  const [sheet, setSheet] = useState<SheetState | null>(null);
+  const [rules, setRules] = useState<EditRules>({ canTransact: false });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState<null | "draft" | "submit">(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [remarkFor, setRemarkFor] = useState<number | null>(null);
+  const [openSlot, setOpenSlot] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const settings = await getLorSettings(user.designatedBranchId);
+      const showDate = date ?? settings.currentDate;
+      const day = moment(settings.currentDate).day();
+      const isWeekend = day === 0 || day === 6;
+      const isHoliday = settings.holidays.includes(moment(settings.currentDate).format("MM-DD"));
+      const isToday = showDate === settings.currentDate;
+      if (mode === "weekly" && isToday && !isWeekend && !isHoliday) {
+        // The web logs and carries on if this fails.
+        await preSaveCollections(groupId, settings.currentDate, user._id).catch(() => undefined);
+      }
+      const [group, coll] = await Promise.all([
+        getGroup(groupId),
+        getGroupCollection({ groupId, mode, date: showDate, type: isToday ? "current" : "filter" }),
+      ]);
+      const base: SheetState = {
+        mode,
+        date: showDate,
+        currentDate: settings.currentDate,
+        currentTime: settings.currentTime,
+        currentUser: user,
+        currentGroup: group,
+        transactionSettings: settings.transactionSettings,
+        csfEnabled: coll.csfEnabled,
+        last5DaysOfTheMonth: lastFiveWeekdays(settings.currentDate, settings.holidays),
+        isWeekend,
+        isHoliday,
+        editMode: false,
+        groupSummaryIsClose: false,
+        hasGroupLeader: false,
+        hasDraft: false,
+        prevDraft: false,
+        loan: null,
+        groupClients: [],
+        data: [],
+      };
+      setSheet(buildRows(base, coll.response));
+      setRules({ canTransact: (user.role?.rep ?? 0) > 2 && !isWeekend && !isHoliday && !settings.branch?.lockTransaction });
+      setNotice(
+        isWeekend || isHoliday
+          ? "No collection today (weekend or holiday)."
+          : settings.branch?.lockTransaction
+          ? "Transactions are locked for this branch."
+          : null
+      );
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [user, groupId, mode, date]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const onEntry = (index: number, type: EntryType, value: any) => {
+    if (!sheet) return;
+    const out = changeEntry(sheet, index, type, value);
+    const errors = out.messages.filter((m) => m.level === "error").map((m) => m.text);
+    if (out.needsWeb) Alert.alert("Use the website", out.needsWeb);
+    else if (errors.length) Alert.alert("Check this entry", errors.join("\n\n"));
+    setSheet(out.state);
+  };
+
+  // web: handleSaveUpdate (v2 path)
+  const onSave = async (draft: boolean) => {
+    if (!sheet) return;
+    if (sheet.data.some((cc) => cc.groupStatus === "closed")) {
+      Alert.alert("Group closed", "Updating this record is not allowed since the Group Summary is already closed by the Branch Manager.");
+      return;
+    }
+    if (sheet.data.some((cc) => cc.mcbuWithdrawFlag)) {
+      Alert.alert("Please wait", "Withdrawal is still calculating. Please tap the button again.");
+      return;
+    }
+    const errors = validate(sheet, draft);
+    if (errors.length) {
+      Alert.alert("Please fix these first", errors.join("\n\n"));
+      return;
+    }
+    setSaving(draft ? "draft" : "submit");
+    try {
+      const payload = buildSave(sheet, draft);
+      let interestSaved = false;
+      if (payload.interestOnlyRows.length > 0) {
+        const res = await saveMcbuInterest(
+          sheet.currentDate,
+          payload.interestOnlyRows.map((cc) => ({ cashCollectionId: cc._id, mcbuInterest: cc.mcbuInterest }))
+        );
+        if (!res?.success) {
+          const failed = payload.interestOnlyRows.find((cc) => cc._id === res?.cashCollectionId);
+          throw new Error(`${failed?.fullName ? failed.fullName + ": " : ""}${res?.message || "MCBU interest could not be saved."} Nothing was saved.`);
+        }
+        interestSaved = true;
+      }
+      if (payload.save && payload.cashCollection) {
+        await saveCollection(payload.cashCollection);
+        Alert.alert("Saved", draft ? "Draft saved." : "Payment collection submitted.");
+        await load();
+      } else if (interestSaved) {
+        Alert.alert("Saved", "MCBU interest saved.");
+        await load();
+      } else {
+        Alert.alert("Nothing to save", "No active data to be saved.");
+      }
+    } catch (e) {
+      Alert.alert("Not saved", errText(e));
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const rows = useMemo(
+    () => (sheet?.data ?? []).map((cc, index) => ({ cc, index })).filter(({ cc }) => cc.status !== "totals"),
+    [sheet]
+  );
+  const totals = sheet?.data.find((cc) => cc.status === "totals");
+  const showSave = !!sheet && rules.canTransact && sheet.editMode && sheet.date === sheet.currentDate;
+
   return (
-    <View className="flex-1 bg-gray-50">
+    <KeyboardAvoidingView className="flex-1 bg-gray-50" behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <Stack.Screen options={{ title: name ?? "Group" }} />
-      <EmptyState message="The group's collection sheet will show here." />
+      {loading && !sheet ? (
+        <ListSkeleton rows={6} />
+      ) : error ? (
+        <ErrorBanner message={error} onRetry={() => void load()} />
+      ) : !sheet ? null : (
+        <FlatList
+          data={rows}
+          keyExtractor={({ cc }) => String(cc.slotNo)}
+          contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 32 }}
+          keyboardShouldPersistTaps="handled"
+          onRefresh={() => void load()}
+          refreshing={loading}
+          ListHeaderComponent={
+            <View className="gap-3 mb-2">
+              <Card>
+                <View className="flex-row justify-between items-center">
+                  <Text className="text-gray-900 text-lg font-bold">{moment(sheet.date).format("ddd, MMM D, YYYY")}</Text>
+                  <Pill
+                    label={sheet.groupSummaryIsClose ? "Closed" : sheet.editMode ? "Open" : "View only"}
+                    tone={sheet.groupSummaryIsClose ? "neutral" : sheet.editMode ? "good" : "warn"}
+                  />
+                </View>
+                <Text className="text-gray-600 text-base mt-1">{mode === "daily" ? "Daily" : "Weekly"} collection</Text>
+                {notice ? <Text className="text-amber-800 text-base mt-2">{notice}</Text> : null}
+                {sheet.hasDraft ? <Text className="text-brand-700 text-base mt-2">This group has a saved draft.</Text> : null}
+              </Card>
+              {totals ? <TotalsCard t={totals} /> : null}
+            </View>
+          }
+          ListEmptyComponent={<EmptyState message="No clients in this group." />}
+          renderItem={({ item: { cc, index } }) => (
+            <SlotCard
+              cc={cc}
+              expanded={openSlot === cc.slotNo}
+              onToggle={() => setOpenSlot(openSlot === cc.slotNo ? null : cc.slotNo)}
+              editAmount={canEditAmount(sheet, rules, cc)}
+              editMcbu={canEditMcbu(sheet, cc)}
+              editCsf={canEditCsf(sheet, rules, cc)}
+              editRemarks={canEditRemarks(sheet, rules, cc)}
+              onChange={(type, v) => onEntry(index, type, v)}
+              onPickRemark={() => setRemarkFor(index)}
+            />
+          )}
+          ListFooterComponent={
+            showSave ? (
+              <View className="gap-3 mt-4">
+                <BigButton label="Submit collection" icon="checkmark-circle-outline" loading={saving === "submit"} disabled={!!saving} onPress={() => void onSave(false)} />
+                <BigButton label="Save draft" variant="secondary" icon="save-outline" loading={saving === "draft"} disabled={!!saving} onPress={() => void onSave(true)} />
+              </View>
+            ) : undefined
+          }
+        />
+      )}
+      <RemarkPicker
+        visible={remarkFor !== null}
+        options={remarksFor(mode)}
+        current={remarkFor !== null ? sheet?.data[remarkFor]?.remarks : null}
+        onClose={() => setRemarkFor(null)}
+        onPick={(opt) => {
+          const idx = remarkFor;
+          setRemarkFor(null);
+          if (idx !== null) onEntry(idx, "remarks", opt);
+        }}
+      />
+    </KeyboardAvoidingView>
+  );
+}
+
+function Line({ label, value, bold }: { label: string; value: any; bold?: boolean }) {
+  return (
+    <View className="flex-row justify-between py-1">
+      <Text className="text-gray-600 text-base">{label}</Text>
+      <Text className={`text-gray-900 text-base ${bold ? "font-semibold" : ""}`}>{dash(value)}</Text>
     </View>
+  );
+}
+
+function TotalsCard({ t }: { t: Row }) {
+  return (
+    <Card>
+      <Text className="text-gray-900 text-lg font-bold mb-2">Group totals</Text>
+      <Line label="Target" value={t.targetCollectionStr} bold />
+      <Line label="Actual collection" value={t.paymentCollectionStr} bold />
+      <Line label="MCBU collection" value={t.mcbuColStr} bold />
+      <Line label="CSF collection" value={t.csfCollectionStr} bold />
+      <Line label="Excess" value={t.excessStr} bold />
+      <Line label="Past due" value={t.pastDueStr} bold />
+      <View className="flex-row justify-between pt-2 mt-1 border-t border-gray-100">
+        <Text className="text-gray-900 text-base font-bold">Total collection</Text>
+        <Text className="text-gray-900 text-lg font-bold">{peso(t.totalCollection ?? 0)}</Text>
+      </View>
+    </Card>
+  );
+}
+
+function SlotCard({
+  cc,
+  expanded,
+  onToggle,
+  editAmount,
+  editMcbu,
+  editCsf,
+  editRemarks,
+  onChange,
+  onPickRemark,
+}: {
+  cc: Row;
+  expanded: boolean;
+  onToggle: () => void;
+  editAmount: boolean;
+  editMcbu: boolean;
+  editCsf: boolean;
+  editRemarks: boolean;
+  onChange: (type: EntryType, v: string) => void;
+  onPickRemark: () => void;
+}) {
+  if (!cc.clientId) {
+    return (
+      <View className="bg-white/60 rounded-2xl px-4 py-3 flex-row gap-3">
+        <Text className="text-gray-500 text-base w-8">{cc.slotNo}</Text>
+        <Text className="text-gray-500 text-base">Open slot</Text>
+      </View>
+    );
+  }
+  const remarkLabel = cc.remarks?.label && cc.remarks.label !== "Remarks" ? (cc.remarks.label as string) : null;
+  return (
+    <View className={`bg-white rounded-2xl p-4 shadow-sm ${cc.error ? "border-2 border-danger" : ""}`}>
+      <Pressable onPress={onToggle} accessibilityRole="button" className="flex-row items-start gap-3 min-h-[48px]">
+        <Text className="text-gray-500 text-base w-8 font-semibold">{cc.slotNo}</Text>
+        <View className="flex-1">
+          <Text className="text-gray-900 text-lg font-semibold">
+            {cc.fullName}
+            {cc.groupLeader ? "  (GL)" : ""}
+          </Text>
+          <Text className="text-gray-600 text-base">
+            Balance {dash(cc.loanBalanceStr)} · {dash(cc.noOfPaymentStr)} · Target {dash(cc.targetCollectionStr)}
+          </Text>
+          {remarkLabel && !editRemarks ? <Text className="text-gray-700 text-base">{remarkLabel}</Text> : null}
+        </View>
+        <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={22} color="#6b7280" />
+      </Pressable>
+
+      {(editAmount || editMcbu || editCsf) && (
+        <View className="flex-row gap-2 mt-3">
+          {editAmount && <Amount label="Actual" value={cc.paymentCollection} onChange={(v) => onChange("amount", v)} />}
+          {editMcbu && <Amount label="MCBU" value={cc.mcbuCol} onChange={(v) => onChange("mcbuCol", v)} />}
+          {editCsf && <Amount label="CSF" value={cc.csfCollection} onChange={(v) => onChange("csfCol", v)} />}
+        </View>
+      )}
+      {!editAmount && <Line label="Actual collection" value={cc.paymentCollectionStr} bold />}
+      {!editMcbu && <Line label="MCBU collection" value={cc.mcbuColStr} />}
+
+      {editRemarks && (
+        <Pressable
+          onPress={onPickRemark}
+          accessibilityRole="button"
+          accessibilityLabel="Remarks"
+          className="min-h-[48px] mt-3 rounded-xl border border-gray-300 px-3 flex-row items-center justify-between"
+        >
+          <Text className={`text-base ${remarkLabel ? "text-gray-900" : "text-gray-500"}`}>{remarkLabel ?? "Remarks"}</Text>
+          <Ionicons name="chevron-down" size={20} color="#6b7280" />
+        </Pressable>
+      )}
+
+      {expanded && (
+        <View className="mt-3 pt-3 border-t border-gray-100">
+          <Line label="Advance credit" value={cc.advanceDays} />
+          <Line label="Co-maker" value={cc.coMaker} />
+          <Line label="Cycle" value={cc.loanCycle} />
+          <Line label="MCBU" value={cc.mcbuStr} />
+          <Line label="CSF" value={cc.csfStr} />
+          <Line label="Loan release w/ SC" value={cc.amountReleaseStr} />
+          <Line label="Current release" value={cc.currentReleaseAmountStr} />
+          <Line label="Excess" value={cc.excessStr} />
+          <Line label="Mispayments" value={cc.noMispaymentStr} />
+          <Line label="Past due" value={cc.pastDueStr} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function Amount({ label, value, onChange }: { label: string; value: any; onChange: (v: string) => void }) {
+  return (
+    <View className="flex-1">
+      <Text className="text-gray-600 text-sm mb-1">{label}</Text>
+      <TextInput
+        className="min-h-[48px] rounded-xl border border-gray-300 bg-gray-50 px-3 text-lg text-gray-900"
+        keyboardType="number-pad"
+        selectTextOnFocus
+        value={value === undefined || value === null ? "" : String(value)}
+        // web: normalizeNumberInput drops leading zeros ("05" -> "5")
+        onChangeText={(t) => onChange(/^-?0\d/.test(t) ? String(parseFloat(t)) : t)}
+        accessibilityLabel={label}
+      />
+    </View>
+  );
+}
+
+function RemarkPicker({
+  visible,
+  options,
+  current,
+  onClose,
+  onPick,
+}: {
+  visible: boolean;
+  options: RemarkOption[];
+  current?: RemarkOption | null;
+  onClose: () => void;
+  onPick: (o: RemarkOption) => void;
+}) {
+  return (
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <Pressable className="flex-1 bg-black/40" onPress={onClose} accessibilityLabel="Close" />
+      <View className="bg-white rounded-t-3xl max-h-[70%] pb-8">
+        <View className="flex-row justify-between items-center px-5 py-2 border-b border-gray-100">
+          <Text className="text-gray-900 text-lg font-bold">Remarks</Text>
+          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" className="min-h-[48px] min-w-[48px] items-center justify-center">
+            <Ionicons name="close" size={26} color="#374151" />
+          </Pressable>
+        </View>
+        <FlatList
+          data={options}
+          keyExtractor={(o) => o.value || "none"}
+          renderItem={({ item }) => (
+            <Pressable
+              onPress={() => onPick(item)}
+              accessibilityRole="button"
+              className="min-h-[52px] px-5 flex-row items-center justify-between border-b border-gray-50"
+            >
+              <Text className="text-gray-900 text-base">{item.value ? item.label : "No remarks"}</Text>
+              {current?.value === item.value ? <Ionicons name="checkmark" size={22} color="#0f6fde" /> : null}
+            </Pressable>
+          )}
+        />
+      </View>
+    </Modal>
   );
 }

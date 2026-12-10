@@ -155,7 +155,7 @@ export default function CollectionScreen() {
           <GroupCard
             key={g.groupId}
             g={g}
-            onPress={() => router.push({ pathname: "/(app)/group/[groupId]", params: { groupId: g.groupId, name: g.group, date: selectedDate! } })}
+            onPress={() => router.push({ pathname: "/(app)/group/[groupId]", params: { groupId: g.groupId, name: g.group, date: selectedDate!, mode } })}
           />
         ))
       )}
