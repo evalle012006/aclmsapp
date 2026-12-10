@@ -1,18 +1,19 @@
+import * as Device from "expo-device";
 import type { StaffLoginResponse } from "@/types/api";
 import { api } from "./api";
 
-// ASSUMPTION: uses the web app's staff login (/api/v2/authenticate) until the
-// proposed /api/mobile/staff/auth/login (with refresh tokens) exists in lms.
-// That endpoint returns a 4-hour token and no refresh token.
+// lms runs the same checks as the web login (lockout, leave block) and adds a
+// rotating refresh token, so staff stay signed in past the 4-hour access token.
 export async function loginStaff(params: { email: string; password: string }): Promise<StaffLoginResponse> {
-  const { data } = await api.post<StaffLoginResponse>("/v2/authenticate", {
+  const { data } = await api.post<StaffLoginResponse>("/mobile/staff/auth/login", {
     username: params.email.trim(),
     password: params.password,
+    deviceName: Device.deviceName ?? Device.modelName ?? null,
   });
   return data;
 }
 
-// Best-effort server-side revoke once the staff refresh endpoint exists.
+// Best-effort server-side revoke of the refresh token.
 export async function logout(refreshToken: string | null): Promise<void> {
   if (!refreshToken) return;
   try {

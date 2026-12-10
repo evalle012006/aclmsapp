@@ -41,8 +41,6 @@ async function performRefresh(): Promise<string | null> {
   if (!storedRefreshToken) return null;
 
   try {
-    // ASSUMPTION: staff refresh endpoint proposed for lms, not built yet. Until it
-    // exists this call fails, and an expired token signs the user out (same as web).
     const { data } = await refreshClient.post("/mobile/staff/auth/refresh", { refreshToken: storedRefreshToken });
     if (data.success && data.token && data.refreshToken) {
       await setAccessToken(data.token);
