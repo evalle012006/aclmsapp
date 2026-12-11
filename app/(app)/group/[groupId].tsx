@@ -9,6 +9,7 @@ import {
   getGroupCollection,
   getLorSettings,
   preSaveCollections,
+  rollbackTransaction,
   saveCollection,
   saveMcbuInterest,
   saveMcbuWithdrawal,
@@ -27,6 +28,9 @@ import {
   canEditCsf,
   canEditMcbu,
   canEditRemarks,
+  canSelectForRevert,
+  checkRevert,
+  showRevertSelect,
   changeEntry,
   checkField,
   lastFiveWeekdays,
@@ -78,6 +82,11 @@ export default function GroupSheetScreen() {
   // Ids of a save that may not have reached lms. Tapping again with the same entries
   // resends with the same ids, and lms answers once (see lms request_receipts).
   const pending = useRef<{ key: string; interestId: string; saveId: string } | null>(null);
+  // Revert: selected slot numbers, and the ids of a revert that may not have reached lms.
+  const [revertMode, setRevertMode] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [reverting, setReverting] = useState(false);
+  const revertIds = useRef<{ key: string; id: string; confirmedId: string } | null>(null);
 
   const load = useCallback(async () => {
     if (!user) return;
@@ -223,12 +232,63 @@ export default function GroupSheetScreen() {
     }
   };
 
+  // web: handleNewRevert. Same guards, same endpoint; lms may ask to confirm (a pending new loan stays).
+  const sendRevert = async (selected: Row[], confirmed: boolean) => {
+    const key = JSON.stringify(selected.map((r) => r._id));
+    if (revertIds.current?.key !== key) revertIds.current = { key, id: uuidv4(), confirmedId: uuidv4() };
+    const ids = revertIds.current;
+    setReverting(true);
+    try {
+      const res = await rollbackTransaction(selected, confirmed, confirmed ? ids.confirmedId : ids.id);
+      if (res?.requiresConfirmation && !confirmed) {
+        setReverting(false);
+        Alert.alert("Roll back?", res.message ?? "Please confirm.", [
+          { text: "Cancel", style: "cancel" },
+          { text: "Yes, roll back", style: "destructive", onPress: () => void sendRevert(selected, true) },
+        ]);
+        return;
+      }
+      revertIds.current = null;
+      if (res?.success) {
+        setRevertMode(false);
+        setPicked(new Set());
+        Alert.alert("Reverted", `Selected ${selected.length > 1 ? "rows were" : "row was"} reverted.`);
+        await load();
+      } else {
+        const reasons = Array.isArray(res?.details) ? res.details.map((d: any) => d.reason).filter(Boolean).join("\n") : "";
+        Alert.alert("Not reverted", [res?.message || "Revert failed.", reasons].filter(Boolean).join("\n"));
+      }
+    } catch (e) {
+      Alert.alert(
+        "No answer from LMS",
+        `${errText(e)}\n\nCheck your signal and tap Revert again. If it already went through, it won't be done twice.`
+      );
+    } finally {
+      setReverting(false);
+    }
+  };
+
+  const onRevert = () => {
+    if (!sheet) return;
+    const selected = sheet.data.filter((cc) => picked.has(cc.slotNo) && canSelectForRevert(sheet, cc));
+    const err = checkRevert(sheet, selected);
+    if (err) {
+      Alert.alert("Revert", err);
+      return;
+    }
+    Alert.alert("Revert transaction?", `Revert ${selected.map((r) => r.fullName).join(", ")}?`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Yes, revert", style: "destructive", onPress: () => void sendRevert(selected, false) },
+    ]);
+  };
+
   const rows = useMemo(
     () => (sheet?.data ?? []).map((cc, index) => ({ cc, index })).filter(({ cc }) => cc.status !== "totals"),
     [sheet]
   );
   const totals = sheet?.data.find((cc) => cc.status === "totals");
   const showSave = !!sheet && rules.canTransact && sheet.editMode && sheet.date === sheet.currentDate;
+  const canRevert = !!sheet && showRevertSelect(sheet);
 
   return (
     <KeyboardAvoidingView className="flex-1 bg-gray-50" behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -258,6 +318,20 @@ export default function GroupSheetScreen() {
                 <Text className="text-gray-600 text-base mt-1">{mode === "daily" ? "Daily" : "Weekly"} collection</Text>
                 {notice ? <Text className="text-amber-800 text-base mt-2">{notice}</Text> : null}
                 {sheet.hasDraft ? <Text className="text-brand-700 text-base mt-2">This group has a saved draft.</Text> : null}
+                {canRevert ? (
+                  <View className="mt-3">
+                    <BigButton
+                      label={revertMode ? "Cancel revert" : "Revert transactions"}
+                      icon="arrow-undo-outline"
+                      variant="secondary"
+                      disabled={reverting}
+                      onPress={() => {
+                        setRevertMode(!revertMode);
+                        setPicked(new Set());
+                      }}
+                    />
+                  </View>
+                ) : null}
               </Card>
               {totals ? <TotalsCard t={totals} /> : null}
             </View>
@@ -266,6 +340,20 @@ export default function GroupSheetScreen() {
           renderItem={({ item: { cc, index } }) => (
             <SlotCard
               cc={cc}
+              revertPick={
+                revertMode && canSelectForRevert(sheet, cc)
+                  ? {
+                      checked: picked.has(cc.slotNo),
+                      onToggle: () => {
+                        const next = new Set(picked);
+                        if (next.has(cc.slotNo)) next.delete(cc.slotNo);
+                        else next.add(cc.slotNo);
+                        setPicked(next);
+                      },
+                    }
+                  : undefined
+              }
+              revertLocked={revertMode && !!cc.clientId && !canSelectForRevert(sheet, cc) && (cc.bmRevertCount || 0) >= 1}
               expanded={openSlot === cc.slotNo}
               onToggle={() => setOpenSlot(openSlot === cc.slotNo ? null : cc.slotNo)}
               editAmount={canEditAmount(sheet, rules, cc)}
@@ -287,7 +375,11 @@ export default function GroupSheetScreen() {
             />
           )}
           ListFooterComponent={
-            showSave ? (
+            revertMode ? (
+              <View className="gap-3 mt-4">
+                <BigButton label={`Revert selected (${picked.size})`} icon="arrow-undo-outline" loading={reverting} disabled={reverting || picked.size === 0} onPress={onRevert} />
+              </View>
+            ) : showSave ? (
               <View className="gap-3 mt-4">
                 <BigButton label="Submit collection" icon="checkmark-circle-outline" loading={saving === "submit"} disabled={!!saving} onPress={() => void onSave(false)} />
                 <BigButton label="Save draft" variant="secondary" icon="save-outline" loading={saving === "draft"} disabled={!!saving} onPress={() => void onSave(true)} />
@@ -367,6 +459,8 @@ function TotalsCard({ t }: { t: Row }) {
 
 function SlotCard({
   cc,
+  revertPick,
+  revertLocked,
   expanded,
   onToggle,
   editAmount,
@@ -379,6 +473,8 @@ function SlotCard({
   onFieldDone,
 }: {
   cc: Row;
+  revertPick?: { checked: boolean; onToggle: () => void };
+  revertLocked?: boolean;
   expanded: boolean;
   onToggle: () => void;
   editAmount: boolean;
@@ -401,6 +497,23 @@ function SlotCard({
   const remarkLabel = cc.remarks?.label && cc.remarks.label !== "Remarks" ? (cc.remarks.label as string) : null;
   return (
     <View className={`bg-white rounded-2xl p-4 shadow-sm ${cc.error ? "border-2 border-danger" : ""}`}>
+      {revertPick ? (
+        <Pressable
+          onPress={revertPick.onToggle}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: revertPick.checked }}
+          accessibilityLabel={`Select ${cc.fullName} for revert`}
+          className="flex-row items-center gap-2 min-h-[44px] mb-2"
+        >
+          <Ionicons name={revertPick.checked ? "checkbox" : "square-outline"} size={26} color={revertPick.checked ? "#b45309" : "#6b7280"} />
+          <Text className="text-gray-800 text-base">Revert this slot</Text>
+        </Pressable>
+      ) : revertLocked ? (
+        <View className="flex-row items-center gap-2 mb-2">
+          <Ionicons name="lock-closed" size={18} color="#d97706" />
+          <Text className="text-amber-800 text-base">BM revert already used. Only a higher-level manager can revert this.</Text>
+        </View>
+      ) : null}
       <Pressable onPress={onToggle} accessibilityRole="button" className="flex-row items-start gap-3 min-h-[48px]">
         <Text className="text-gray-500 text-base w-8 font-semibold">{cc.slotNo}</Text>
         <View className="flex-1">

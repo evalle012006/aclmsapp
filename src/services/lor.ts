@@ -114,3 +114,10 @@ export async function saveMcbuWithdrawal(body: any, requestId: string) {
 
 // lms answered and refused the save (as opposed to the request getting lost).
 export class SaveRefused extends Error {}
+
+// web: handleNewRevert -> POST rollback-transaction with the selected rows.
+// lms may ask to confirm first (a pending new loan stays); the confirmed resend gets its own id.
+export async function rollbackTransaction(rows: any[], confirmed: boolean, requestId: string) {
+  const url = "/v2/transactions/cash-collections/rollback-transaction" + (confirmed ? "?confirmed=true" : "");
+  return postSave(url, rows, requestId, 60000);
+}

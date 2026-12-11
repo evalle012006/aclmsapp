@@ -271,3 +271,29 @@ export function canEditRemarks(s: SheetState, r: EditRules, cc: Row) {
     (cc.remarks !== "-" || cc.status === "completed")
   );
 }
+
+// ---- Revert (web: showRevertSelect / row checkbox / handleNewRevert guards) ----
+
+const repOf = (s: SheetState) => s.currentUser?.role?.rep ?? 0;
+
+// BM may select rows (not while the group is closed); anyone may once a BM revert exists.
+export const showRevertSelect = (s: SheetState) =>
+  (repOf(s) === 3 || s.data.some((cc) => (cc.bmRevertCount || 0) >= 1)) && (repOf(s) < 3 || !s.groupSummaryIsClose);
+
+export const canSelectForRevert = (s: SheetState, cc: Row) =>
+  cc.status !== "totals" && !!cc.clientId && (cc.transferStr == null || cc.transferStr === "-") &&
+  !(repOf(s) === 3 && (cc.bmRevertCount || 0) >= 1);
+
+// Same checks the web runs before calling lms. lms is still the authority.
+export function checkRevert(s: SheetState, selected: Row[]): string | null {
+  if (selected.length === 0) return "No row(s) selected!";
+  if (repOf(s) === 3) {
+    const blocked = selected.filter((r) => (r.bmRevertCount || 0) >= 1);
+    if (blocked.length) return `Already reverted by a branch manager: ${blocked.map((r) => r.fullName).join(", ")}. Only a higher-level manager can revert those.`;
+  }
+  const noRecord = selected.filter((r) => !r._id);
+  if (noRecord.length) return `Cannot revert: no saved transaction for ${noRecord.map((r) => r.fullName).join(", ")}.`;
+  const approvedNew = selected.filter((r) => r.status === "tomorrow" && Number(r.loanCycle) > 1);
+  if (approvedNew.length) return `Cannot revert: the new loan is already approved for ${approvedNew.map((r) => r.fullName).join(", ")}. Contact an administrator.`;
+  return null;
+}
