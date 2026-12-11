@@ -46,3 +46,7 @@ export async function saveLoan(payload: any, requestId: string) {
   if (!(res?.success || res?.loan)) throw new SaveRefused(res?.message ?? "The loan was not saved.");
   return res;
 }
+
+// Public LAF: the group's QR that a client scans to fill in the application
+// (web: Groups page, ViewByGroups handleQR). The server logs GROUP_QR_GENERATED.
+export const generateGroupQr = async (groupId: string) => (await api.post("/v2/groups/generate-qr", { groupId })).data;

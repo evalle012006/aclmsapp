@@ -11,13 +11,27 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 // Opens an lms web page (under /mobile/) inside the app, signed in with the app's session:
 // the staff user goes in localStorage 'acuser', where the web keeps it. Used where the app
 // runs the web's own code (face verification, CI investigation) so the results match the web.
-export function LmsWebView({ path, onMessage }: { path: string; onMessage?: (msg: any) => void }) {
+// publicPage: a page the client fills in (Public LAF). It opens without the staff sign-in,
+// and any staff sign-in left from another page is cleared first.
+export function LmsWebView({
+  path,
+  onMessage,
+  publicPage = false,
+}: {
+  path: string;
+  onMessage?: (msg: any) => void;
+  publicPage?: boolean;
+}) {
   const { user } = useAuth();
   const [token, setToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const webBase = useMemo(() => String(api.defaults.baseURL ?? "").replace(/\/api\/?$/, ""), []);
 
   const open = async () => {
+    if (publicPage) {
+      setToken("public");
+      return;
+    }
     try {
       // Any signed-in call renews an expired token first.
       await api.get("/v2/settings/current-date");
@@ -35,10 +49,11 @@ export function LmsWebView({ path, onMessage }: { path: string; onMessage?: (msg
   }, []);
 
   const inject = useMemo(() => {
+    if (publicPage) return "try { localStorage.removeItem('acuser'); } catch (e) {} true;";
     if (!token || !user) return "";
     const acuser = JSON.stringify({ ...user, token });
     return `try { localStorage.setItem('acuser', ${JSON.stringify(acuser)}); } catch (e) {} true;`;
-  }, [token, user]);
+  }, [token, user, publicPage]);
 
   function handle(e: WebViewMessageEvent) {
     let msg: any = null;

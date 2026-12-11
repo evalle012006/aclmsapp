@@ -125,11 +125,11 @@ in lms, run `npm run sync:lms` in aclmsapp and commit the result. Don't edit `sr
 These need the lms branch `claude/project-thread-tlqjhc` (with its uncommitted changes committed) on the server the app points at:
 
 - **New loan application** (Loans tab): uses lms `src/lib/loan-engine` (synced into `src/lib/loan-engine`) and `/api/v2/transactions/loans/save`, which now keeps the first answer for a resend (`request_receipts`, migration 008).
-- **Approve loans** (Branch Manager, Loans tab: tap applications, then Approve): opens lms `/mobile/approve-loans` in a web view. It is the web's own approval code: disbursement photo, approving officer, staff biometric, client face verification.
+- **Client application (Public LAF)** (Loans tab): pick the group (Branch Managers pick the LO first), then show its QR (valid 7 days, same as the web Groups page) or fill in the web form /apply/<token> on this phone. Final loan approval stays on the website.
 - **CI investigation** (Loans tab): opens lms `/mobile/ci-investigation` in a web view (the web page itself).
 
 To test on a phone against a local lms, `EXPO_PUBLIC_API_BASE_URL=http://<your-mac-ip>:3000/api`; the web views use the same address without `/api`.
 
-Known risk: the staff biometric step of the approval uses a browser passkey (WebAuthn), which may not work inside an app web view.
+
 
 To sync uncommitted lms changes: `LMS_REF=worktree npm run sync:lms`.
