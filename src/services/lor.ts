@@ -70,22 +70,40 @@ export async function getGroupCollection(params: { groupId: string; mode: LorMod
   return { response: ok(res.data, "the collection sheet"), csfEnabled };
 }
 
-export async function saveMcbuInterest(currentDate: string, rows: { cashCollectionId: string; mcbuInterest: number }[]) {
-  const { data } = await api.post("/v2/transactions/cash-collections/save-mcbu-interest", { currentDate, rows });
-  return data;
+// requestId: one per save. lms keeps the first answer for it, so sending the same save
+// again (after a timeout or lost signal) can never post twice.
+const withId = (requestId: string) => ({ headers: { "X-Request-Id": requestId } });
+
+// A 409 from lms is an answer (refused), not a lost request.
+async function postSave(url: string, body: any, requestId: string, timeout: number) {
+  try {
+    const { data } = await api.post(url, body, { ...withId(requestId), timeout });
+    return data;
+  } catch (e: any) {
+    if (e?.response?.data) return e.response.data;
+    throw e;
+  }
+}
+
+export async function saveMcbuInterest(currentDate: string, rows: { cashCollectionId: string; mcbuInterest: number }[], requestId: string) {
+  return postSave("/v2/transactions/cash-collections/save-mcbu-interest", { currentDate, rows }, requestId, 30000);
 }
 
 // The web's saveCashCollectionWithRetry: check the LMS date first, then POST saveV2.
-export async function saveCollection(cashCollection: any) {
+export async function saveCollection(cashCollection: any, requestId: string) {
   const { data: d } = await api.get("/v2/settings/current-date");
   if (d.currentDate !== cashCollection.currentDate) {
-    throw new Error("The date has changed since you opened this sheet. Please reload before saving.");
+    throw new SaveRefused("The date has changed since you opened this sheet. Please reload before saving.");
   }
-  const { data } = await api.post(
+  const data = await postSave(
     "/v2/transactions/cash-collections/saveV2",
     { ...cashCollection, _clientTimestamp: new Date().toISOString(), _retryAttempt: 0 },
-    { timeout: 60000 }
+    requestId,
+    60000
   );
-  if (data?.error || !data?.success) throw new Error(data?.message ?? "Save failed.");
+  if (data?.error || !data?.success) throw new SaveRefused(data?.message ?? "Save failed.");
   return data;
 }
+
+// lms answered and refused the save (as opposed to the request getting lost).
+export class SaveRefused extends Error {}

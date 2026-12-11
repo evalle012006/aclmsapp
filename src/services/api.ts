@@ -1,5 +1,6 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from "axios";
 import Constants from "expo-constants";
+import * as Device from "expo-device";
 import { getToken, getRefreshToken, setAccessToken, setRefreshToken, clearToken } from "./auth-storage";
 
 // EXPO_PUBLIC_API_BASE_URL (e.g. in .env.local) overrides app.json for local testing.
@@ -15,7 +16,15 @@ export const api = axios.create({
 // another refresh attempt on itself.
 const refreshClient = axios.create({ baseURL, timeout: 15000 });
 
+// Marks every call as coming from this app, so lms audit logs tell app entries from web ones.
+const CLIENT_HEADERS = {
+  "X-Client-App": "aclmsapp",
+  "X-Client-Version": Constants.expoConfig?.version ?? "unknown",
+  "X-Device-Name": (Device.deviceName ?? Device.modelName ?? "unknown").replace(/[^\x20-\x7E]/g, "?").slice(0, 100),
+};
+
 api.interceptors.request.use(async (config) => {
+  for (const [k, v] of Object.entries(CLIENT_HEADERS)) config.headers[k] = v;
   const token = await getToken();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;

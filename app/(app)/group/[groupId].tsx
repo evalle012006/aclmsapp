@@ -11,6 +11,7 @@ import {
   preSaveCollections,
   saveCollection,
   saveMcbuInterest,
+  SaveRefused,
   type LorMode,
 } from "@/services/lor";
 import { peso } from "@/utils/format";
@@ -34,7 +35,8 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useLocalSearchParams } from "expo-router";
 import moment from "moment";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { v4 as uuidv4 } from "uuid";
 import { Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, TextInput, View } from "react-native";
 
 // Group collection sheet (web: transactions/{daily,weekly}-cash-collection/client/[uuid]).
@@ -60,6 +62,9 @@ export default function GroupSheetScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [remarkFor, setRemarkFor] = useState<number | null>(null);
   const [openSlot, setOpenSlot] = useState<number | null>(null);
+  // Ids of a save that may not have reached lms. Tapping again with the same entries
+  // resends with the same ids, and lms answers once (see lms request_receipts).
+  const pending = useRef<{ key: string; interestId: string; saveId: string } | null>(null);
 
   const load = useCallback(async () => {
     if (!user) return;
@@ -149,30 +154,48 @@ export default function GroupSheetScreen() {
     setSaving(draft ? "draft" : "submit");
     try {
       const payload = buildSave(sheet, draft);
+      const key = JSON.stringify([
+        payload.interestOnlyRows.map((cc) => [cc._id, cc.mcbuInterest]),
+        payload.save ? payload.cashCollection : null,
+      ]);
+      if (pending.current?.key !== key) pending.current = { key, interestId: uuidv4(), saveId: uuidv4() };
+      const ids = pending.current;
       let interestSaved = false;
       if (payload.interestOnlyRows.length > 0) {
         const res = await saveMcbuInterest(
           sheet.currentDate,
-          payload.interestOnlyRows.map((cc) => ({ cashCollectionId: cc._id, mcbuInterest: cc.mcbuInterest }))
+          payload.interestOnlyRows.map((cc) => ({ cashCollectionId: cc._id, mcbuInterest: cc.mcbuInterest })),
+          ids.interestId
         );
         if (!res?.success) {
           const failed = payload.interestOnlyRows.find((cc) => cc._id === res?.cashCollectionId);
-          throw new Error(`${failed?.fullName ? failed.fullName + ": " : ""}${res?.message || "MCBU interest could not be saved."} Nothing was saved.`);
+          throw new SaveRefused(`${failed?.fullName ? failed.fullName + ": " : ""}${res?.message || "MCBU interest could not be saved."} Nothing was saved.`);
         }
         interestSaved = true;
       }
       if (payload.save && payload.cashCollection) {
-        await saveCollection(payload.cashCollection);
-        Alert.alert("Saved", draft ? "Draft saved." : "Payment collection submitted.");
+        const res = await saveCollection(payload.cashCollection, ids.saveId);
+        pending.current = null;
+        Alert.alert("Saved", (draft ? "Draft saved." : "Payment collection submitted.") + (res?.replayed ? " (It had already reached LMS.)" : ""));
         await load();
       } else if (interestSaved) {
+        pending.current = null;
         Alert.alert("Saved", "MCBU interest saved.");
         await load();
       } else {
         Alert.alert("Nothing to save", "No active data to be saved.");
       }
     } catch (e) {
-      Alert.alert("Not saved", errText(e));
+      if (e instanceof SaveRefused) {
+        pending.current = null;
+        Alert.alert("Not saved", e.message);
+      } else {
+        // No answer from lms: it may or may not have saved. Same ids on the next tap.
+        Alert.alert(
+          "No answer from LMS",
+          `${errText(e)}\n\nCheck your signal and tap the button again. If it already went through, it won't be posted twice.`
+        );
+      }
     } finally {
       setSaving(null);
     }
