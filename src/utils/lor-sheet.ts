@@ -124,8 +124,17 @@ export type EntryType = "amount" | "mcbuCol" | "csfCol" | "remarks";
 export interface EntryOutcome {
   state: SheetState;
   messages: { level: string; text: string }[];
-  // Steps the web finishes in a dialog (close/offset, MCBU withdrawal). Not in the app yet.
+  // Close/Offset: the web's "Close Account Remarks" dialog opens for this row.
+  closeLoan?: Row;
+  // Steps the web finishes in a dialog the app does not have yet (MCBU withdrawal).
   needsWeb?: string;
+}
+
+// web: dispatch(setCashCollectionGroup(list)) -> useEffect re-adds blank slots and totals
+export function applyRows(s: SheetState, rows: Row[]): SheetState {
+  const next: SheetState = { ...s, groupClients: rows };
+  next.data = withTotals(next, rows);
+  return next;
 }
 
 // web: handlePaymentCollectionChange -> applyLorEntryResult
@@ -145,25 +154,25 @@ export function changeEntry(s: SheetState, index: number, type: EntryType, value
   const entry = s.mode === "daily" ? E.createDailyEntry(ctx, deps) : E.createWeeklyEntry(ctx, deps);
   const result = entry.change(s.data, index, type, value);
   const fx = result.effects ?? {};
-  if (fx.showRemarksModal || fx.showMcbuWithdrawalDrawer) {
-    return {
-      state: s,
-      messages: result.messages,
-      needsWeb: fx.showRemarksModal
-        ? "Closing or offsetting an account is not in the app yet. Please do it on the LMS website."
-        : "MCBU withdrawals are not in the app yet. Please do them on the LMS website.",
-    };
+  if (fx.showMcbuWithdrawalDrawer) {
+    return { state: s, messages: result.messages, needsWeb: "MCBU withdrawals are not in the app yet. Please do them on the LMS website." };
   }
-  const next: SheetState = { ...s };
+  let next: SheetState = { ...s };
   if ("editMode" in fx) next.editMode = fx.editMode;
   if ("loan" in fx) next.loan = fx.loan;
-  if (result.data) {
-    // web: dispatch(setCashCollectionGroup(data)) -> useEffect re-adds blank slots and totals
-    next.groupClients = result.data;
-    next.data = withTotals(next, next.groupClients);
-  }
-  return { state: next, messages: result.messages };
+  if (result.data) next = applyRows(next, result.data);
+  return { state: next, messages: result.messages, closeLoan: fx.showRemarksModal ? fx.closeLoan : undefined };
 }
+
+// The web's Close Account Remarks dialog (lms lor-engine/close-account.js).
+export function confirmClose(s: SheetState, closeLoan: Row, remarks: string): { state: SheetState; error: string | null } {
+  const r = E.confirmCloseAccount(s.data, closeLoan, remarks);
+  return r.error ? { state: s, error: r.error } : { state: applyRows(s, r.data), error: null };
+}
+export const cancelClose = (s: SheetState, closeLoan: Row) => applyRows(s, E.cancelCloseAccount(s.data, closeLoan));
+export const canOffsetUseMcbu = (closeLoan: Row) => !!E.canOffsetUseMcbu(closeLoan);
+export const offsetUseMcbu = (closeLoan: Row, checked: boolean) =>
+  E.offsetUseMcbu(closeLoan, checked) as { checked: boolean; remarks?: string; error?: string };
 
 export function validate(s: SheetState, draft: boolean): string[] {
   const fn = s.mode === "daily" ? E.validateDailyLor : E.validateWeeklyLor;

@@ -13,6 +13,7 @@ export { createDailyEntry } from './daily-entry';
 export { createWeeklyEntry } from './weekly-entry';
 export { getMinMcbuHelpers } from './min-mcbu';
 export { rowEditSig, onlyInterestChanged } from './row-sig';
+export { confirmCloseAccount, cancelCloseAccount, canOffsetUseMcbu, offsetUseMcbu } from './close-account';
 export { lmsLorDeps } from './lms-deps';
 
 export const isSharedLorEngine = () => process.env.NEXT_PUBLIC_LOR_ENGINE === 'shared';

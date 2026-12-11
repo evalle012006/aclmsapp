@@ -18,7 +18,11 @@ import { peso } from "@/utils/format";
 import {
   buildRows,
   buildSave,
+  cancelClose,
   canEditAmount,
+  canOffsetUseMcbu,
+  confirmClose,
+  offsetUseMcbu,
   canEditCsf,
   canEditMcbu,
   canEditRemarks,
@@ -37,7 +41,7 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import moment from "moment";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
-import { Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, TextInput, View } from "react-native";
+import { Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, Switch, TextInput, View } from "react-native";
 
 // Group collection sheet (web: transactions/{daily,weekly}-cash-collection/client/[uuid]).
 // Rows, entry rules, totals, checks and the save payload all come from the shared lms
@@ -62,6 +66,7 @@ export default function GroupSheetScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [remarkFor, setRemarkFor] = useState<number | null>(null);
   const [openSlot, setOpenSlot] = useState<number | null>(null);
+  const [closeLoan, setCloseLoan] = useState<Row | null>(null);
   // Ids of a save that may not have reached lms. Tapping again with the same entries
   // resends with the same ids, and lms answers once (see lms request_receipts).
   const pending = useRef<{ key: string; interestId: string; saveId: string } | null>(null);
@@ -133,6 +138,7 @@ export default function GroupSheetScreen() {
     if (out.needsWeb) Alert.alert("Use the website", out.needsWeb);
     else if (errors.length) Alert.alert("Check this entry", errors.join("\n\n"));
     setSheet(out.state);
+    if (out.closeLoan) setCloseLoan(out.closeLoan);
   };
 
   // web: handleSaveUpdate (v2 path)
@@ -264,6 +270,22 @@ export default function GroupSheetScreen() {
           }
         />
       )}
+      {sheet && closeLoan ? (
+        <CloseAccountDialog
+          closeLoan={closeLoan}
+          onCancel={() => {
+            setSheet(cancelClose(sheet, closeLoan));
+            setCloseLoan(null);
+          }}
+          onSubmit={(text) => {
+            const r = confirmClose(sheet, closeLoan, text);
+            if (r.error) return r.error;
+            setSheet(r.state);
+            setCloseLoan(null);
+            return null;
+          }}
+        />
+      ) : null}
       <RemarkPicker
         visible={remarkFor !== null}
         options={remarksFor(mode)}
@@ -363,6 +385,8 @@ function SlotCard({
       {!editAmount && <Line label="Actual collection" value={cc.paymentCollectionStr} bold />}
       {!editMcbu && <Line label="MCBU collection" value={cc.mcbuColStr} />}
 
+      {cc.closeRemarks ? <Text className="text-gray-700 text-base mt-2">Close remarks: {cc.closeRemarks}</Text> : null}
+
       {editRemarks && (
         <Pressable
           onPress={onPickRemark}
@@ -448,6 +472,66 @@ function RemarkPicker({
           )}
         />
       </View>
+    </Modal>
+  );
+}
+
+// web: "Close Account Remarks" dialog of the LOR pages
+function CloseAccountDialog({
+  closeLoan,
+  onCancel,
+  onSubmit,
+}: {
+  closeLoan: Row;
+  onCancel: () => void;
+  onSubmit: (remarks: string) => string | null;
+}) {
+  const [text, setText] = useState("");
+  const [useMcbu, setUseMcbu] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Modal visible animationType="fade" transparent onRequestClose={onCancel}>
+      <KeyboardAvoidingView className="flex-1 bg-black/40 justify-center px-5" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <View className="bg-white rounded-3xl p-5">
+          <Text className="text-gray-900 text-xl font-bold">Close account</Text>
+          <Text className="text-gray-600 text-base mt-1">
+            {closeLoan.fullName} · {closeLoan.remarks?.label ?? "For Close/Offset"}
+          </Text>
+          {canOffsetUseMcbu(closeLoan) ? (
+            <View className="flex-row items-center justify-between mt-4 min-h-[48px]">
+              <Text className="text-gray-900 text-base flex-1">Use MCBU as payment</Text>
+              <Switch
+                value={useMcbu}
+                onValueChange={(v) => {
+                  const r = offsetUseMcbu(closeLoan, v);
+                  setError(r.error ?? null);
+                  setUseMcbu(r.checked);
+                  if (r.remarks) setText(r.remarks);
+                }}
+                accessibilityLabel="Use MCBU as payment"
+              />
+            </View>
+          ) : null}
+          <Text className="text-gray-800 text-base font-semibold mt-4 mb-2">Reason</Text>
+          <TextInput
+            className="min-h-[110px] rounded-xl border border-gray-300 bg-gray-50 p-3 text-base text-gray-900"
+            multiline
+            textAlignVertical="top"
+            placeholder="Enter remarks..."
+            value={text}
+            onChangeText={(t) => {
+              setText(t);
+              setError(null);
+            }}
+            accessibilityLabel="Close account remarks"
+          />
+          {error ? <Text className="text-red-700 text-base mt-2">{error}</Text> : null}
+          <View className="gap-3 mt-5">
+            <BigButton label="Submit" onPress={() => setError(onSubmit(text))} />
+            <BigButton label="Cancel" variant="secondary" onPress={onCancel} />
+          </View>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
