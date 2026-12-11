@@ -17,8 +17,10 @@ So there are two ways to test. Pick one.
 
 ## 1. Database (both options, staging only)
 
-1. Run `lms/database/mobile-migrations/007_staff_refresh_tokens_schema.sql` on the **staging** Postgres.
-2. In the staging Hasura console: Data > public > `staff_refresh_tokens` > **Track**.
+1. Run these on the **staging** Postgres:
+   - `lms/database/mobile-migrations/007_staff_refresh_tokens_schema.sql` (staff login)
+   - `lms/database/mobile-migrations/008_request_receipts_schema.sql` (saves that are safe to resend)
+2. In the staging Hasura console: Data > public > **Track** `staff_refresh_tokens` and `request_receipts`.
    lms calls Hasura with the admin secret, so no extra role permissions are needed.
 
 ## 2a. Option A: deploy the branch to lmsv2
@@ -91,7 +93,21 @@ staff to use the website for those and changes nothing.
 Entries are refused on weekends and holidays, in locked branches, and before 8 AM LMS time,
 as on the web. Test on a weekday after 8 AM (Manila time).
 
-## 5. When lms changes the collection rules
+## 5. Transaction logs
+
+Every save from the app is written to lms `audit_logs` like a web save, plus
+`metadata.client` = `{ app: "aclmsapp", version, device, requestId }`. To see app entries:
+
+```sql
+select timestamp, "userName", action, description, metadata->'client' as client
+from audit_logs where metadata->'client'->>'app' = 'aclmsapp' order by timestamp desc limit 50;
+```
+
+Each save carries one request id. If the app gets no answer (signal lost) and the user taps
+again, it resends with the same id and lms returns the first answer instead of posting twice
+(`request_receipts` table).
+
+## 6. When lms changes the collection rules
 
 The sheet's logic is a copy of `lms/src/lib/lor-engine` and its helpers. After changing them
 in lms, run `npm run sync:lms` in aclmsapp and commit the result. Don't edit `src/lib` here.
