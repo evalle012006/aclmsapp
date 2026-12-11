@@ -165,6 +165,13 @@ export function changeEntry(s: SheetState, index: number, type: EntryType, value
   return { state: next, messages: result.messages, closeLoan: fx.showRemarksModal ? fx.closeLoan : undefined };
 }
 
+// web: handlePaymentValidation (onBlur of the MCBU / CSF field)
+export function checkField(s: SheetState, index: number, col: "mcbuCol" | "csfCol", value: string): { state: SheetState; message: string | null } {
+  const ctx = { csfEnabled: s.csfEnabled, transactionSettings: s.transactionSettings, last5DaysOfTheMonth: s.last5DaysOfTheMonth, currentDate: s.currentDate };
+  const r = E.checkPaymentField(s.mode, s.data, index, col, value, ctx, deps);
+  return { state: applyRows(s, r.data), message: r.message };
+}
+
 // The web's Close Account Remarks dialog (lms lor-engine/close-account.js).
 export function confirmClose(s: SheetState, closeLoan: Row, remarks: string): { state: SheetState; error: string | null } {
   const r = E.confirmCloseAccount(s.data, closeLoan, remarks);

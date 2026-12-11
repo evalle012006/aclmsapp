@@ -15,6 +15,7 @@ export { getMinMcbuHelpers } from './min-mcbu';
 export { rowEditSig, onlyInterestChanged } from './row-sig';
 export { confirmCloseAccount, cancelCloseAccount, canOffsetUseMcbu, offsetUseMcbu } from './close-account';
 export { showMcbuWithdrawalAction, checkStartMcbuWithdrawal, mcbuWithdrawalLimits, validateMcbuWithdrawal, buildMcbuWithdrawalRequest } from './mcbu-withdrawal';
+export { checkPaymentField } from './field-check';
 export { lmsLorDeps } from './lms-deps';
 
 export const isSharedLorEngine = () => process.env.NEXT_PUBLIC_LOR_ENGINE === 'shared';

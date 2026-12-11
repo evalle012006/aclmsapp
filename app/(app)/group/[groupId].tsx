@@ -28,6 +28,7 @@ import {
   canEditMcbu,
   canEditRemarks,
   changeEntry,
+  checkField,
   lastFiveWeekdays,
   remarksFor,
   showWithdrawal,
@@ -137,6 +138,14 @@ export default function GroupSheetScreen() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const onFieldDone = (index: number, col: "mcbuCol" | "csfCol") => {
+    if (!sheet) return;
+    const v = col === "mcbuCol" ? sheet.data[index]?.mcbuCol : sheet.data[index]?.csfCollection;
+    const out = checkField(sheet, index, col, v === undefined || v === null ? "" : String(v));
+    setSheet(out.state);
+    if (out.message) Alert.alert("Check this entry", out.message);
+  };
 
   const onEntry = (index: number, type: EntryType, value: any) => {
     if (!sheet) return;
@@ -264,6 +273,7 @@ export default function GroupSheetScreen() {
               editCsf={canEditCsf(sheet, rules, cc)}
               editRemarks={canEditRemarks(sheet, rules, cc)}
               onChange={(type, v) => onEntry(index, type, v)}
+              onFieldDone={(col) => onFieldDone(index, col)}
               onPickRemark={() => setRemarkFor(index)}
               onWithdraw={
                 rules.canTransact && !sheet.groupSummaryIsClose && showWithdrawal(sheet, cc)
@@ -366,6 +376,7 @@ function SlotCard({
   onChange,
   onPickRemark,
   onWithdraw,
+  onFieldDone,
 }: {
   cc: Row;
   expanded: boolean;
@@ -377,6 +388,7 @@ function SlotCard({
   onChange: (type: EntryType, v: string) => void;
   onPickRemark: () => void;
   onWithdraw?: () => void;
+  onFieldDone: (col: "mcbuCol" | "csfCol") => void;
 }) {
   if (!cc.clientId) {
     return (
@@ -407,8 +419,8 @@ function SlotCard({
       {(editAmount || editMcbu || editCsf) && (
         <View className="flex-row gap-2 mt-3">
           {editAmount && <Amount label="Actual" value={cc.paymentCollection} onChange={(v) => onChange("amount", v)} />}
-          {editMcbu && <Amount label="MCBU" value={cc.mcbuCol} onChange={(v) => onChange("mcbuCol", v)} />}
-          {editCsf && <Amount label="CSF" value={cc.csfCollection} onChange={(v) => onChange("csfCol", v)} />}
+          {editMcbu && <Amount label="MCBU" value={cc.mcbuCol} onChange={(v) => onChange("mcbuCol", v)} onDone={() => onFieldDone("mcbuCol")} error={cc.mcbuError} />}
+          {editCsf && <Amount label="CSF" value={cc.csfCollection} onChange={(v) => onChange("csfCol", v)} onDone={() => onFieldDone("csfCol")} error={cc.csfError} />}
         </View>
       )}
       {!editAmount && <Line label="Actual collection" value={cc.paymentCollectionStr} bold />}
@@ -457,13 +469,26 @@ function SlotCard({
   );
 }
 
-function Amount({ label, value, onChange }: { label: string; value: any; onChange: (v: string) => void }) {
+function Amount({
+  label,
+  value,
+  onChange,
+  onDone,
+  error,
+}: {
+  label: string;
+  value: any;
+  onChange: (v: string) => void;
+  onDone?: () => void;
+  error?: boolean;
+}) {
   return (
     <View className="flex-1">
       <Text className="text-gray-600 text-sm mb-1">{label}</Text>
       <TextInput
-        className="min-h-[48px] rounded-xl border border-gray-300 bg-gray-50 px-3 text-lg text-gray-900"
+        className={`min-h-[48px] rounded-xl border bg-gray-50 px-3 text-lg text-gray-900 ${error ? "border-danger border-2" : "border-gray-300"}`}
         keyboardType="number-pad"
+        onEndEditing={onDone}
         selectTextOnFocus
         value={value === undefined || value === null ? "" : String(value)}
         // web: normalizeNumberInput drops leading zeros ("05" -> "5")
