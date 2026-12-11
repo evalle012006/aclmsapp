@@ -1,6 +1,7 @@
 import moment from "moment";
 import * as engine from "@/lib/lor-engine";
 import { LOR_DAILY_REMARKS, LOR_WEEKLY_REMARKS } from "@/lib/constants";
+import { formatPricePhp } from "@/lib/utils";
 import type { LorMode } from "@/services/lor";
 
 // Thin bridge to the shared lms LOR engine (src/lib is synced from lms; do not edit it here).
@@ -173,6 +174,26 @@ export const cancelClose = (s: SheetState, closeLoan: Row) => applyRows(s, E.can
 export const canOffsetUseMcbu = (closeLoan: Row) => !!E.canOffsetUseMcbu(closeLoan);
 export const offsetUseMcbu = (closeLoan: Row, checked: boolean) =>
   E.offsetUseMcbu(closeLoan, checked) as { checked: boolean; remarks?: string; error?: string };
+
+// MCBU/CSF withdrawal (lms lor-engine/mcbu-withdrawal.js)
+export interface WithdrawalLimits {
+  isGroupLeader: boolean;
+  minRetain: number;
+  mcbu: number;
+  csf: number;
+  maxMcbu: number;
+  maxCsf: number;
+  allowedCsf: boolean;
+}
+const wdCtx = (s: SheetState) => ({ transactionSettings: s.transactionSettings, currentDate: s.currentDate, last5DaysOfTheMonth: s.last5DaysOfTheMonth });
+export const showWithdrawal = (s: SheetState, cc: Row) =>
+  !!E.showMcbuWithdrawalAction(cc, { filter: isFilter(s), currentDate: s.currentDate, last5DaysOfTheMonth: s.last5DaysOfTheMonth });
+export const startWithdrawal = (s: SheetState, cc: Row): string | null => E.checkStartMcbuWithdrawal(s.mode, cc, wdCtx(s));
+export const withdrawalLimits = (s: SheetState, cc: Row): WithdrawalLimits => E.mcbuWithdrawalLimits(cc, wdCtx(s));
+export const validateWithdrawal = (amounts: { mcbuAmount: string; csfAmount: string }, limits: WithdrawalLimits): string | null =>
+  E.validateMcbuWithdrawal(amounts, limits, formatPricePhp);
+export const withdrawalRequest = (s: SheetState, cc: Row, amounts: { mcbuAmount: string; csfAmount: string }) =>
+  E.buildMcbuWithdrawalRequest(cc, s.currentUser, s.currentDate, amounts);
 
 export function validate(s: SheetState, draft: boolean): string[] {
   const fn = s.mode === "daily" ? E.validateDailyLor : E.validateWeeklyLor;

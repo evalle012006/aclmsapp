@@ -105,5 +105,12 @@ export async function saveCollection(cashCollection: any, requestId: string) {
   return data;
 }
 
+// The withdrawal drawer's POST (status 'pending' until the Branch Manager approves).
+export async function saveMcbuWithdrawal(body: any, requestId: string) {
+  const data = await postSave("/v2/transactions/mcbu-withdrawal/save/", body, requestId, 30000);
+  if (data?.error || !data?.success) throw new SaveRefused(data?.message ?? "The withdrawal could not be saved.");
+  return data;
+}
+
 // lms answered and refused the save (as opposed to the request getting lost).
 export class SaveRefused extends Error {}

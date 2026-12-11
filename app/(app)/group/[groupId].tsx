@@ -11,6 +11,7 @@ import {
   preSaveCollections,
   saveCollection,
   saveMcbuInterest,
+  saveMcbuWithdrawal,
   SaveRefused,
   type LorMode,
 } from "@/services/lor";
@@ -29,7 +30,12 @@ import {
   changeEntry,
   lastFiveWeekdays,
   remarksFor,
+  showWithdrawal,
+  startWithdrawal,
   validate,
+  validateWithdrawal,
+  withdrawalLimits,
+  withdrawalRequest,
   type EditRules,
   type EntryType,
   type RemarkOption,
@@ -67,6 +73,7 @@ export default function GroupSheetScreen() {
   const [remarkFor, setRemarkFor] = useState<number | null>(null);
   const [openSlot, setOpenSlot] = useState<number | null>(null);
   const [closeLoan, setCloseLoan] = useState<Row | null>(null);
+  const [withdrawFor, setWithdrawFor] = useState<Row | null>(null);
   // Ids of a save that may not have reached lms. Tapping again with the same entries
   // resends with the same ids, and lms answers once (see lms request_receipts).
   const pending = useRef<{ key: string; interestId: string; saveId: string } | null>(null);
@@ -258,6 +265,15 @@ export default function GroupSheetScreen() {
               editRemarks={canEditRemarks(sheet, rules, cc)}
               onChange={(type, v) => onEntry(index, type, v)}
               onPickRemark={() => setRemarkFor(index)}
+              onWithdraw={
+                rules.canTransact && !sheet.groupSummaryIsClose && showWithdrawal(sheet, cc)
+                  ? () => {
+                      const err = startWithdrawal(sheet, cc);
+                      if (err) Alert.alert("MCBU withdrawal", err);
+                      else setWithdrawFor(cc);
+                    }
+                  : undefined
+              }
             />
           )}
           ListFooterComponent={
@@ -270,6 +286,17 @@ export default function GroupSheetScreen() {
           }
         />
       )}
+      {sheet && withdrawFor ? (
+        <WithdrawalDialog
+          sheet={sheet}
+          row={withdrawFor}
+          onClose={(saved) => {
+            setWithdrawFor(null);
+            // web: closing the drawer reloads the sheet
+            if (saved) void load();
+          }}
+        />
+      ) : null}
       {sheet && closeLoan ? (
         <CloseAccountDialog
           closeLoan={closeLoan}
@@ -338,6 +365,7 @@ function SlotCard({
   editRemarks,
   onChange,
   onPickRemark,
+  onWithdraw,
 }: {
   cc: Row;
   expanded: boolean;
@@ -348,6 +376,7 @@ function SlotCard({
   editRemarks: boolean;
   onChange: (type: EntryType, v: string) => void;
   onPickRemark: () => void;
+  onWithdraw?: () => void;
 }) {
   if (!cc.clientId) {
     return (
@@ -411,6 +440,17 @@ function SlotCard({
           <Line label="Excess" value={cc.excessStr} />
           <Line label="Mispayments" value={cc.noMispaymentStr} />
           <Line label="Past due" value={cc.pastDueStr} />
+          {cc.hasMcbuWithdrawal || cc.hasCsfWithdrawal ? (
+            <Line
+              label={cc.mcbuWithdrawalIsPending || cc.csfWithdrawalIsPending ? "Withdrawal (pending)" : "Withdrawal"}
+              value={[cc.mcbuWithdrawalStr, cc.csfWithdrawalStr].filter((v) => v && v !== "-").join(" + ")}
+            />
+          ) : null}
+          {onWithdraw ? (
+            <View className="mt-3">
+              <BigButton label="MCBU withdrawal" icon="wallet-outline" variant="secondary" onPress={onWithdraw} />
+            </View>
+          ) : null}
         </View>
       )}
     </View>
@@ -529,6 +569,72 @@ function CloseAccountDialog({
           <View className="gap-3 mt-5">
             <BigButton label="Submit" onPress={() => setError(onSubmit(text))} />
             <BigButton label="Cancel" variant="secondary" onPress={onCancel} />
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+// web: AddUpdateMcbuWithdrawalDrawer (origin 'collection', mode 'add')
+function WithdrawalDialog({ sheet, row, onClose }: { sheet: SheetState; row: Row; onClose: (saved: boolean) => void }) {
+  const limits = useMemo(() => withdrawalLimits(sheet, row), [sheet, row]);
+  const [mcbuAmount, setMcbuAmount] = useState("");
+  const [csfAmount, setCsfAmount] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const requestId = useRef<{ key: string; id: string } | null>(null);
+
+  const submit = async () => {
+    const amounts = { mcbuAmount: mcbuAmount || "0", csfAmount: csfAmount || "0" };
+    const err = validateWithdrawal(amounts, limits);
+    if (err) {
+      setError(err);
+      return;
+    }
+    const key = `${amounts.mcbuAmount}|${amounts.csfAmount}`;
+    if (requestId.current?.key !== key) requestId.current = { key, id: uuidv4() };
+    setBusy(true);
+    try {
+      const res = await saveMcbuWithdrawal(withdrawalRequest(sheet, row, amounts), requestId.current.id);
+      Alert.alert("Withdrawal sent", "It is pending until the Branch Manager approves it." + (res?.replayed ? " (It had already reached LMS.)" : ""));
+      onClose(true);
+    } catch (e) {
+      if (e instanceof SaveRefused) {
+        requestId.current = null;
+        setError(e.message);
+      } else {
+        setError(`${errText(e)}\nCheck your signal and tap Submit again. It won't be filed twice.`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal visible animationType="slide" transparent onRequestClose={() => onClose(false)}>
+      <KeyboardAvoidingView className="flex-1 bg-black/40 justify-end" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <View className="bg-white rounded-t-3xl p-5 pb-10">
+          <Text className="text-gray-900 text-xl font-bold">MCBU withdrawal</Text>
+          <Text className="text-gray-600 text-base mt-1">
+            Slot {row.slotNo} · {row.fullName}
+            {limits.isGroupLeader ? " (GL)" : ""}
+          </Text>
+          <View className="mt-3">
+            <Line label="MCBU balance" value={peso(limits.mcbu)} bold />
+            <Line label="Can withdraw up to" value={peso(limits.maxMcbu)} bold />
+            {limits.allowedCsf && limits.csf > 0 ? <Line label="CSF balance" value={peso(limits.csf)} bold /> : null}
+          </View>
+          <View className="flex-row gap-2 mt-3">
+            <Amount label="MCBU amount" value={mcbuAmount} onChange={(v) => { setMcbuAmount(v); setError(null); }} />
+            {limits.isGroupLeader && limits.allowedCsf && limits.csf > 0 ? (
+              <Amount label="CSF amount" value={csfAmount} onChange={(v) => { setCsfAmount(v); setError(null); }} />
+            ) : null}
+          </View>
+          {error ? <Text className="text-red-700 text-base mt-2">{error}</Text> : null}
+          <View className="gap-3 mt-5">
+            <BigButton label="Submit" loading={busy} onPress={() => void submit()} />
+            <BigButton label="Cancel" variant="secondary" disabled={busy} onPress={() => onClose(false)} />
           </View>
         </View>
       </KeyboardAvoidingView>
