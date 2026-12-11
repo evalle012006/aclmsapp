@@ -3,8 +3,8 @@ import { BigButton } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { getErrorMessage } from "@/services/api";
 import { loginStaff } from "@/services/auth-service";
-import { getLastIdentifier, setLastIdentifier } from "@/services/auth-storage";
-import { router } from "expo-router";
+import { getLastIdentifier, hasBiometricPreference, setLastIdentifier } from "@/services/auth-storage";
+import { router, type Href } from "expo-router";
 import { useEffect, useState } from "react";
 import { Image, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -48,7 +48,8 @@ export default function LoginScreen() {
       }
       await setLastIdentifier(email.trim());
       await signIn(token, refreshToken ?? null, user);
-      router.replace("/(app)/(tabs)");
+      // First sign-in on this phone: offer the biometric lock once.
+      router.replace(((await hasBiometricPreference()) ? "/(app)/(tabs)" : "/(auth)/setup-biometric") as Href);
     } catch (e) {
       setError(getErrorMessage(e));
     } finally {

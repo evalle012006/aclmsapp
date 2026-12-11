@@ -86,6 +86,19 @@ export async function getBiometricPreference(): Promise<boolean> {
   return value !== "false";
 }
 
+// Null until the person has answered the "Enable biometric lock?" screen.
+export async function hasBiometricPreference(): Promise<boolean> {
+  return (await getItem(BIOMETRIC_PREF_KEY)) !== null;
+}
+
+export async function getPreference(key: string): Promise<string | null> {
+  return getItem(`aclms_pref_${key}`);
+}
+
+export async function setPreference(key: string, value: string) {
+  await setItem(`aclms_pref_${key}`, value);
+}
+
 export async function setBiometricPreference(enabled: boolean) {
   await setItem(BIOMETRIC_PREF_KEY, enabled ? "true" : "false");
 }

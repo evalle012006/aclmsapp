@@ -1,3 +1,4 @@
+import { AppLockGate } from "@/components/AppLockGate";
 import { useAuth } from "@/context/AuthContext";
 import { Redirect, Stack } from "expo-router";
 
@@ -7,6 +8,7 @@ export default function AppLayout() {
   if (!isLoading && !isSignedIn) return <Redirect href="/(auth)/login" />;
 
   return (
+    <AppLockGate>
     <Stack
       screenOptions={{
         headerTitleStyle: { fontSize: 20, fontWeight: "700" },
@@ -17,6 +19,8 @@ export default function AppLayout() {
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="group/[groupId]" options={{ title: "Group" }} />
+      <Stack.Screen name="help" options={{ title: "Help" }} />
     </Stack>
+    </AppLockGate>
   );
 }

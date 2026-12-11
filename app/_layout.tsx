@@ -1,6 +1,7 @@
 import "react-native-get-random-values";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { AuthProvider } from "@/context/AuthContext";
+import { PreferencesProvider } from "@/context/PreferencesContext";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Slot } from "expo-router";
 import "../global.css";
@@ -13,9 +14,11 @@ export default function RootLayout() {
   return (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          <Slot />
-        </AuthProvider>
+        <PreferencesProvider>
+          <AuthProvider>
+            <Slot />
+          </AuthProvider>
+        </PreferencesProvider>
       </QueryClientProvider>
     </ErrorBoundary>
   );
