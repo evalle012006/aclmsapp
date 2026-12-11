@@ -40,6 +40,13 @@
         {
           "faceIDPermission": "Allow AC LMS to use Face ID to unlock the app."
         }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow AC LMS to take photos of the guarantor and their ID for a loan application.",
+          "photosPermission": "Allow AC LMS to pick a guarantor photo or ID from your photos."
+        }
       ]
     ],
     "experiments": {

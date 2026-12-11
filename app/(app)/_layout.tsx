@@ -20,6 +20,9 @@ export default function AppLayout() {
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="group/[groupId]" options={{ title: "Group" }} />
       <Stack.Screen name="help" options={{ title: "Help" }} />
+      <Stack.Screen name="loan/new" options={{ title: "New loan application" }} />
+      <Stack.Screen name="loan/approve" options={{ title: "Approve loans" }} />
+      <Stack.Screen name="ci" options={{ title: "CI investigation" }} />
     </Stack>
     </AppLockGate>
   );

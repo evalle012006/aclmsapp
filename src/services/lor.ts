@@ -75,7 +75,7 @@ export async function getGroupCollection(params: { groupId: string; mode: LorMod
 const withId = (requestId: string) => ({ headers: { "X-Request-Id": requestId } });
 
 // A 409 from lms is an answer (refused), not a lost request.
-async function postSave(url: string, body: any, requestId: string, timeout: number) {
+export async function postSave(url: string, body: any, requestId: string, timeout: number) {
   try {
     const { data } = await api.post(url, body, { ...withId(requestId), timeout });
     return data;
