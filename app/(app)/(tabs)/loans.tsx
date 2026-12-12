@@ -47,6 +47,9 @@ export default function LoansScreen() {
       <BigButton label="Client application (Public LAF)" icon="qr-code-outline" variant="secondary" onPress={() => router.push("/(app)/laf" as Href)} />
       <BigButton label="New loan application" icon="add-circle-outline" onPress={() => router.push("/(app)/loan/new" as Href)} />
       <BigButton label="CI investigation" icon="search-outline" variant="secondary" onPress={() => router.push("/(app)/ci" as Href)} />
+      {user?.role?.rep === 3 ? (
+        <BigButton label="Loan approval (LDF and final)" icon="checkmark-done-outline" onPress={() => router.push("/(app)/approvals" as Href)} />
+      ) : null}
       <Text className="text-gray-900 text-xl font-bold mt-2">Pending applications</Text>
       {q.isLoading ? <ListSkeleton rows={3} /> : null}
       {q.error ? <ErrorBanner message={getErrorMessage(q.error)} onRetry={() => void q.refetch()} /> : null}
@@ -68,9 +71,12 @@ export default function LoansScreen() {
           </Text>
           {l.guarantorDuplicate ? <Text className="text-warning text-base mt-1">Guarantor flagged for admin review</Text> : null}
           {l.coMakerPending ? <Text className="text-warning text-base mt-1">Co-maker not yet assigned</Text> : null}
+          <View className="mt-2">
+            <BigButton label="Edit" icon="create-outline" variant="secondary" onPress={() => router.push(`/(app)/loan/edit/${l._id}` as Href)} />
+          </View>
         </Card>
       ))}
-      <Text className="text-gray-500 text-sm mt-2">Approve, edit or reject applications on the LMS website.</Text>
+      <Text className="text-gray-500 text-sm mt-2">{user?.role?.rep === 3 ? "Approve or reject in Loan approval above." : "Your Branch Manager approves or rejects these."}</Text>
     </ScrollView>
   );
 }

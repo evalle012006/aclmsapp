@@ -26,6 +26,10 @@ const HELPERS = [
   "collection-rules.js", "csf-utils.js", "mcbu-target-utils.js", "remark-rules.js",
   // loan-engine
   "date-utils.js", "loan-cycle.js", "weekly-schedule.js",
+  // loan approval (BM approvals screen)
+  "loan-approval-client.js",
+  // used by collection-rules (offset)
+  "unclaimed-calculations.js",
 ];
 const ENGINES = ["lor-engine", "loan-engine"];
 

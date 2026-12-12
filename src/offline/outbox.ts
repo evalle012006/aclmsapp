@@ -109,7 +109,10 @@ async function runSync(userId: string): Promise<SyncResult> {
         await db.runAsync("UPDATE outbox SET status = 'queued', last_error = ? WHERE request_id = ?", "Still processing on LMS", it.request_id);
         continue;
       }
-      const ok = res.status >= 200 && res.status < 300 && body?.success !== false && !body?.error;
+      // Batch endpoints (CI offline-sync) answer success:true with a failed item inside.
+      const itemFailed = Array.isArray(body?.results) ? body.results.find((r: any) => r?.success === false) : null;
+      if (itemFailed) body.message = itemFailed.error ?? body.message;
+      const ok = res.status >= 200 && res.status < 300 && body?.success !== false && !body?.error && !itemFailed;
       if (ok) {
         await db.runAsync(
           "UPDATE outbox SET status = 'done', response = ?, sent_at = ?, last_error = NULL WHERE request_id = ?",
@@ -160,4 +163,22 @@ export async function queuedForGroup(userId: string, groupId: string) {
     "SELECT * FROM outbox WHERE user_id = ? AND group_id = ? AND status IN ('queued','sending','conflict') ORDER BY entered_at, rowid",
     userId, groupId
   );
+}
+
+// Refused saves go to the Branch Manager (lms /v2/offline-conflicts). Reported every sync
+// (lms keeps the first report per request id); once the BM resolves one, the phone drops it.
+export async function syncConflicts(userId: string) {
+  const db = await getDb();
+  const items = await db.getAllAsync<OutboxItem>("SELECT * FROM outbox WHERE user_id = ? AND status = 'conflict' LIMIT 100", userId);
+  if (!items.length) return;
+  await api.post("/v2/offline-conflicts", {
+    action: "report",
+    items: items.map((i) => ({
+      requestId: i.request_id, kind: i.kind, label: i.label, endpoint: i.endpoint, groupId: i.group_id,
+      entryDate: i.entry_date, enteredAt: i.entered_at, message: i.last_error, payload: JSON.parse(i.payload),
+    })),
+  }, { timeout: 30000 });
+  const { data } = await api.get("/v2/offline-conflicts", { params: { resolvedFor: "me" }, timeout: 20000 });
+  const resolved: string[] = (data?.conflicts ?? []).map((c: any) => c.request_id);
+  for (const id of resolved) await db.runAsync("DELETE FROM outbox WHERE request_id = ? AND status = 'conflict'", id);
 }

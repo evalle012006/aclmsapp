@@ -6,7 +6,7 @@ import { useAuth } from "@/context/AuthContext";
 import { api, getErrorMessage } from "@/services/api";
 import * as Loans from "@/services/loans";
 import { L } from "@/utils/loan-form";
-import { Stack } from "expo-router";
+import { router, Stack, type Href } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, ScrollView, Share, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
@@ -132,6 +132,9 @@ export default function LafScreen() {
         Show the group QR to the client, or let them fill in the form on this phone. The filled form goes to CI
         investigation.
       </Text>
+      {rep === 4 ? (
+        <BigButton label="New client, no signal (offline form)" icon="cloud-offline-outline" variant="secondary" onPress={() => router.push("/(app)/laf-offline" as Href)} />
+      ) : null}
       {error ? <Banner tone="danger" title="Something went wrong" text={error} /> : null}
 
       {rep === 3 ? (

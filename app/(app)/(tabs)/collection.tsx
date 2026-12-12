@@ -7,6 +7,7 @@ import { useOffline } from "@/offline/useOffline";
 import { readThrough } from "@/offline/snapshot";
 import { OfflineModeCard } from "@/components/OfflineModeCard";
 import { BranchOfflineLocks } from "@/components/BranchOfflineLocks";
+import { BranchConflicts } from "@/components/BranchConflicts";
 import { getErrorMessage } from "@/services/api";
 import { getBranchLos, getGroupSummaries, getLoGroups, getSystemDate } from "@/services/collection";
 import type { GroupSummary } from "@/utils/group-summary";
@@ -109,6 +110,7 @@ export default function CollectionScreen() {
     >
       <OfflineModeCard />
       <BranchOfflineLocks />
+      <BranchConflicts />
       {offline.unsent > 0 || offline.online === false ? (
         <Pressable onPress={() => router.push("/(app)/outbox" as Href)} accessibilityRole="button" accessibilityLabel="Unsent entries">
           <Card className="border border-amber-300">

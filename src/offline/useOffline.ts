@@ -5,7 +5,7 @@ import { AppState } from "react-native";
 import { OfflineUnavailable } from "./db";
 import { reportUnsent } from "@/services/offline-lock";
 import { getOfflineMode } from "./mode";
-import { recoverInterrupted, syncOutbox, unsentCount, type SyncResult } from "./outbox";
+import { recoverInterrupted, syncConflicts, syncOutbox, unsentCount, type SyncResult } from "./outbox";
 
 // Sync triggers: signal comes back, app comes to the foreground, or "Send now".
 // Background tasks are not relied on (Android minimum 15 min, iOS runs them when it likes).
@@ -34,7 +34,11 @@ export function useOffline() {
     setLast(r);
     await refresh();
     // Branch closing block: lms keeps the last count this phone reported.
-    if (!r.stoppedOffline && (await getOfflineMode())) void reportUnsent(await unsentCount(userId).catch(() => 0));
+    if (!r.stoppedOffline) {
+      await syncConflicts(userId).catch(() => undefined);
+      await refresh();
+      if (await getOfflineMode()) void reportUnsent(await unsentCount(userId).catch(() => 0));
+    }
     return r;
   }, [userId, available, refresh]);
 

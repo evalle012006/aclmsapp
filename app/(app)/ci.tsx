@@ -1,5 +1,6 @@
 import { LmsWebView } from "@/components/LmsWebView";
-import { Stack } from "expo-router";
+import { BigButton } from "@/components/ui";
+import { router, Stack, type Href } from "expo-router";
 import { Alert, View } from "react-native";
 
 // CI Investigation: the web page itself (lms /mobile/ci-investigation), with its search,
@@ -16,6 +17,9 @@ export default function CiScreen() {
           if (msg?.type === "loanSaved") Alert.alert("Loan application saved", "It is now in the pending list on the Loans tab.");
         }}
       />
+      <View className="p-3 border-t border-gray-200">
+        <BigButton label="CI without signal (offline)" icon="cloud-offline-outline" variant="secondary" onPress={() => router.push("/(app)/ci-offline" as Href)} />
+      </View>
     </View>
   );
 }

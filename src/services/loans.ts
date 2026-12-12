@@ -50,3 +50,7 @@ export async function saveLoan(payload: any, requestId: string) {
 // Public LAF: the group's QR that a client scans to fill in the application
 // (web: Groups page, ViewByGroups handleQR). The server logs GROUP_QR_GENERATED.
 export const generateGroupQr = async (groupId: string) => (await api.post("/v2/groups/generate-qr", { groupId })).data;
+
+// Balik: branches for the client's old branch, and offset clients (web: OffsetClientTable).
+export const listBranches = () => get("/v2/branches/list", {});
+export const listOffsetClients = (params: Record<string, any>) => get("/v2/clients/list-offset-paginated", params);

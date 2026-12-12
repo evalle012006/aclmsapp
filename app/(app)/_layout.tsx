@@ -24,6 +24,10 @@ export default function AppLayout() {
       <Stack.Screen name="laf" options={{ title: "Client application" }} />
       <Stack.Screen name="ci" options={{ title: "CI investigation" }} />
       <Stack.Screen name="outbox" options={{ title: "Unsent entries" }} />
+      <Stack.Screen name="laf-offline" options={{ title: "New application (offline)" }} />
+      <Stack.Screen name="ci-offline" options={{ title: "CI (offline)" }} />
+      <Stack.Screen name="approvals" options={{ title: "Loan approval" }} />
+      <Stack.Screen name="loan/edit/[loanId]" options={{ title: "Edit loan application" }} />
     </Stack>
     </AppLockGate>
   );

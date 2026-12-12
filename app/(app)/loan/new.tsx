@@ -3,6 +3,7 @@ import { Avatar } from "@/components/Avatar";
 import { Banner, Chips, Field, ReadOnly, Select, type Option } from "@/components/FormFields";
 import { BigButton, Card } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { queueSave } from "@/offline/outbox";
 import { getErrorMessage } from "@/services/api";
 import * as Loans from "@/services/loans";
 import { getLorSettings, SaveRefused, type LorSettings } from "@/services/lor";
@@ -19,7 +20,10 @@ import { v4 as uuidv4 } from "uuid";
 
 // Add Loan Application, as on the web (transactions/loan-applications/add). Same lists, same
 // checks and the same saved loan: the checks and the payload come from lms's loan-engine.
-// ASSUMPTION: Balik clients and edits stay on the website for now.
+// Balik (returning offset client): pick the client's OLD branch, LO and group, then the client
+// from lms clients/list-offset-paginated (web: SelectClientPanel + OffsetClientTable). Cycle
+// restarts per resolveLoanCycle, any slot 1-30, and a new CI is required on v2 branches.
+// Edits open the web's own edit form (loan/edit/[loanId]).
 
 
 type Values = {
@@ -77,6 +81,15 @@ export default function NewLoanScreen() {
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [clientList, setClientList] = useState<any[] | null>(null);
   const [client, setClient] = useState<any | null>(null);
+  // Balik
+  const [branchList, setBranchList] = useState<any[]>([]);
+  const [oldBranch, setOldBranch] = useState<string | null>(null);
+  const [oldLoList, setOldLoList] = useState<any[]>([]);
+  const [oldLo, setOldLo] = useState<string | null>(null);
+  const [oldGroupList, setOldGroupList] = useState<any[]>([]);
+  const [oldGroup, setOldGroup] = useState<string | null>(null);
+  const [offsetList, setOffsetList] = useState<any[] | null>(null);
+  const [offsetSearch, setOffsetSearch] = useState("");
   const [comakerList, setComakerList] = useState<any[]>([]);
   const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
   const [slotNo, setSlotNo] = useState<number | null>(null);
@@ -259,7 +272,13 @@ export default function NewLoanScreen() {
     setClientType(value);
     setClientList(null);
     resetClient();
-    if (selectedGroup) void loadClients(value, selectedGroup);
+    setOldBranch(null); setOldLo(null); setOldGroup(null); setOffsetList(null);
+    if (value === "offset" && branchList.length === 0) {
+      Loans.listBranches()
+        .then((res) => setBranchList((res.branches ?? []).map((b: any) => ({ ...b, value: b._id, label: b.name })).sort((a: any, b: any) => String(a.code).localeCompare(String(b.code)))))
+        .catch((e) => Alert.alert("Branches", getErrorMessage(e)));
+    }
+    if (selectedGroup && value !== "offset") void loadClients(value, selectedGroup);
     const filter = value === "advance" || value === "active" ? "filter" : undefined;
     if (rep === 4) void loadGroups(user!.transactionType || "daily", user!._id, filter);
     else if (rep === 3 && selectedLo) void loadGroups(groupOccurence, selectedLo, filter);
@@ -275,16 +294,16 @@ export default function NewLoanScreen() {
       setMcbuTouched(false);
     }
     resetClient();
-    void loadClients(clientType, value);
+    if (clientType !== "offset") void loadClients(clientType, value);
     if (currentDate) void loadComakers(value, null);
   }
 
-  async function checkClientCI(clientId: string) {
+  async function checkClientCI(clientId: string, isBalik = false) {
     setCiChecking(true);
     try {
       const res = await Loans.getLatestCi(clientId);
       if (res.success) {
-        setCiStatus({ hasCI: res.hasCI, latestCI: res.latestCI, isBalik: false });
+        setCiStatus({ hasCI: res.hasCI, latestCI: res.latestCI, isBalik });
         // CI name from the approved CI investigation (v2).
         if (v2 && res.hasCI && res.latestCI?.picUserName) set({ ciName: res.latestCI.picUserName });
       }
@@ -330,6 +349,42 @@ export default function NewLoanScreen() {
       setCoMakerReadOnly(false);
     }
     set(patch);
+  }
+
+  // ── Balik (web: handleOldBranchIdChange / handleOldLoIdChange / handleOffsetClientSelect) ──
+  function onOldBranch(value: string) {
+    setOldBranch(value); setOldLo(null); setOldGroup(null); setOldLoList([]); setOldGroupList([]); setOffsetList(null);
+    const b = branchList.find((x) => x._id === value);
+    if (b) {
+      Loans.listLoanOfficers(b.code)
+        .then((res) => setOldLoList((res.users ?? []).filter((u: any) => u.role?.rep === 4)
+          .map((u: any) => ({ ...u, value: u._id, label: `${u.firstName} ${u.lastName}` })).sort((a: any, b: any) => (a.loNo ?? 0) - (b.loNo ?? 0))))
+        .catch((e) => Alert.alert("Loan officers", getErrorMessage(e)));
+    }
+  }
+  function onOldLo(value: string) {
+    const lo = oldLoList.find((x) => x._id === value);
+    setOldLo(value); setOldGroup(null); setOldGroupList([]); setOffsetList(null);
+    Loans.listGroups({ branchId: oldBranch, loId: value, occurence: lo?.transactionType || "daily", mode: "filter" })
+      .then((res) => setOldGroupList(L.mapGroupList(res.groups)))
+      .catch((e) => Alert.alert("Groups", getErrorMessage(e)));
+  }
+  function loadOffset(groupId: string, search = "") {
+    setOffsetList(null);
+    Loans.listOffsetClients({ branchId: oldBranch, loId: oldLo, groupId, search, limit: 50 })
+      .then((res) => setOffsetList(res.success ? res.clients ?? [] : []))
+      .catch((e) => { setOffsetList([]); Alert.alert("Balik clients", getErrorMessage(e)); });
+  }
+  function onOffsetClient(c: any) {
+    if (selectedGroup) void loadComakers(selectedGroup, c._id);
+    setClient(c);
+    setCiStatus(null);
+    setSlotReadOnly(false);
+    setCoMakerReadOnly(false);
+    // Balik restarts per its history (an offset resets to cycle 1).
+    set({ loanCycle: resolveLoanCycle(c.loans), ciName: c.ciName || "" });
+    // Balik clients always need a new CI on v2 branches.
+    if (v2) void checkClientCI(c._id, true);
   }
 
   async function onCoMaker(value: string) {
@@ -433,7 +488,7 @@ export default function NewLoanScreen() {
       currentDate: settings.currentDate,
       transactionSettings: ts,
       currentBranch,
-      branchList: [],
+      branchList,
       group: groupObj,
       selectedGroupId: selectedGroup,
       clientId: client?._id,
@@ -510,10 +565,31 @@ export default function NewLoanScreen() {
       ]);
     } catch (e) {
       if (e instanceof SaveRefused) Alert.alert("Not saved", e.message);
-      else
+      else if (attempt.current) {
+        // Photos (if any) are already uploaded, so the save itself can wait on the phone with
+        // the same request id: still added once. The guarantor check runs on the web later.
+        const id = attempt.current.id;
         Alert.alert(
           "No answer from LMS",
-          `${getErrorMessage(e)}\n\nCheck your signal and tap Save again. If the first try reached LMS, it will not be added twice.`
+          `${getErrorMessage(e)}\n\nTap Save again when you have signal, or keep it on this phone and it will be sent automatically. Either way it will not be added twice.`,
+          [
+            { text: "Try again later", style: "cancel" },
+            {
+              text: "Keep on phone",
+              onPress: () =>
+                void queueSave({
+                  requestId: id, userId: user._id, kind: "loan", endpoint: "/v2/transactions/loans/save", payload, triedOnline: true,
+                  groupId: payload.groupId, label: `New loan: ${payload.fullName ?? client?.fullName ?? ""}`,
+                })
+                  .then(() => Alert.alert("Kept on this phone", "It will be sent when there is signal.", [{ text: "OK", onPress: () => router.back() }]))
+                  .catch((err) => Alert.alert("Could not keep it", err?.message ?? String(err))),
+            },
+          ]
+        );
+      } else
+        Alert.alert(
+          "No answer from LMS",
+          `${getErrorMessage(e)}\n\nCheck your signal (photos need signal to upload) and tap Save again.`
         );
     } finally {
       setBusy(false);
@@ -542,7 +618,7 @@ export default function NewLoanScreen() {
 
   const banner = L.ciBanner({ ciChecking, ciStatus, clientType, clientFlowVersion: currentBranch?.clientFlowVersion });
   const slots: Option[] = (
-    L.slotOptions({ group: groupObj, clientType, slotNo, slotReadOnly, isEdit: false, fromCI: false }) as number[]
+    L.slotOptions({ group: groupObj, offsetClient: clientType === "offset" ? client : null, clientType, slotNo, slotReadOnly, isEdit: false, fromCI: false }) as number[]
   ).map((s) => ({ value: s, label: `Slot ${s}` }));
   const days: Option[] = range
     ? releaseDays(range.minDate, range.maxDate).map((d) => ({ value: d, label: moment(d).format("ddd, MMM D, YYYY") }))
@@ -563,7 +639,7 @@ export default function NewLoanScreen() {
 
         <Card>
           <Text className="text-gray-900 text-xl font-bold mb-3">Client</Text>
-          <Chips options={CLIENT_TYPES.filter((c) => c.value !== "offset")} value={clientType} onChange={onClientType} />
+          <Chips options={CLIENT_TYPES} value={clientType} onChange={onClientType} />
           {rep === 3 ? (
             <Select label="Loan Officer" value={selectedLo} options={loList} onChange={onLo} placeholder="Select Loan Officer" />
           ) : null}
@@ -591,6 +667,30 @@ export default function NewLoanScreen() {
                 <Text className="text-brand-600 text-base font-semibold">← Choose a different client</Text>
               </Pressable>
             </View>
+          ) : clientType === "offset" ? (
+            selectedGroup ? (
+              <View>
+                <Text className="text-gray-700 text-base mb-2">Find the client where their old loan was:</Text>
+                <Select label="Old branch" value={oldBranch} options={branchList} onChange={onOldBranch} placeholder="Select branch" />
+                {oldBranch ? <Select label="Old Loan Officer" value={oldLo} options={oldLoList} onChange={onOldLo} placeholder="Select Loan Officer" /> : null}
+                {oldLo ? <Select label="Old group" value={oldGroup} options={oldGroupList} onChange={(v) => { setOldGroup(v); loadOffset(v); }} placeholder="Select group" /> : null}
+                {oldGroup ? (
+                  offsetList === null ? <ActivityIndicator color="#0f6fde" /> : (
+                    <>
+                      <Field label="Search name" value={offsetSearch} onChangeText={setOffsetSearch} onSubmitEditing={() => loadOffset(oldGroup, offsetSearch)} returnKeyType="search" />
+                      <Select
+                        label="Select Balik client"
+                        value={null}
+                        options={offsetList.map((c) => ({ value: c._id, label: `${c.lastName}, ${c.firstName}`, hint: c.groupName }))}
+                        onChange={(id) => onOffsetClient(offsetList.find((c) => c._id === id))}
+                        placeholder={offsetList.length ? `${offsetList.length} clients` : "No Balik clients found"}
+                        error={errors.clientId}
+                      />
+                    </>
+                  )
+                ) : null}
+              </View>
+            ) : null
           ) : selectedGroup ? (
             clientList === null ? (
               <ActivityIndicator color="#0f6fde" />
@@ -605,7 +705,6 @@ export default function NewLoanScreen() {
               />
             )
           ) : null}
-          <Text className="text-gray-500 text-sm">Balik clients: use the LMS website for now.</Text>
         </Card>
 
         {client ? (
