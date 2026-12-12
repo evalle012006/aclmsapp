@@ -3,6 +3,8 @@ import NetInfo from "@react-native-community/netinfo";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { OfflineUnavailable } from "./db";
+import { reportUnsent } from "@/services/offline-lock";
+import { getOfflineMode } from "./mode";
 import { recoverInterrupted, syncOutbox, unsentCount, type SyncResult } from "./outbox";
 
 // Sync triggers: signal comes back, app comes to the foreground, or "Send now".
@@ -31,6 +33,8 @@ export function useOffline() {
     const r = await syncOutbox(userId);
     setLast(r);
     await refresh();
+    // Branch closing block: lms keeps the last count this phone reported.
+    if (!r.stoppedOffline && (await getOfflineMode())) void reportUnsent(await unsentCount(userId).catch(() => 0));
     return r;
   }, [userId, available, refresh]);
 

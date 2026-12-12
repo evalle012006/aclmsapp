@@ -26,31 +26,34 @@ export interface OutboxItem {
 
 export async function enqueue(item: {
   requestId: string; userId: string; kind: string; endpoint: string; payload: any;
-  groupId?: string; entryDate?: string; label?: string;
+  groupId?: string; entryDate?: string; label?: string; triedOnline?: boolean;
 }) {
   const db = await getDb();
   await db.runAsync(
-    `INSERT INTO outbox (request_id, user_id, kind, endpoint, payload, group_id, entry_date, label, entered_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO outbox (request_id, user_id, kind, endpoint, payload, group_id, entry_date, label, entered_at, attempts)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${item.triedOnline ? 1 : 0})`,
     item.requestId, item.userId, item.kind, item.endpoint, JSON.stringify(item.payload),
     item.groupId ?? null, item.entryDate ?? null, item.label ?? null, new Date().toISOString()
   );
 }
 
-// Edit before sync (Donie): allowed only while it has not started sending. Keeps its request id.
+// Edit before sync (Donie): allowed only while it was never sent. Once a send was tried, LMS may
+// already hold it, and a resend with the same id would return the OLD answer, so the edit
+// would be lost silently. Then it must sync first and be changed with revert.
 export async function updateQueued(requestId: string, payload: any): Promise<boolean> {
   const db = await getDb();
   const r = await db.runAsync(
-    "UPDATE outbox SET payload = ?, last_error = NULL WHERE request_id = ? AND status = 'queued'",
+    "UPDATE outbox SET payload = ?, last_error = NULL WHERE request_id = ? AND status = 'queued' AND attempts = 0",
     JSON.stringify(payload), requestId
   );
   return r.changes > 0;
 }
 
 // A queued, unsent save is simply deleted. Once sent, use the online revert.
+// Only if it was never sent: a tried send may already be on LMS.
 export async function deleteQueued(requestId: string): Promise<boolean> {
   const db = await getDb();
-  const r = await db.runAsync("DELETE FROM outbox WHERE request_id = ? AND status = 'queued'", requestId);
+  const r = await db.runAsync("DELETE FROM outbox WHERE request_id = ? AND status = 'queued' AND attempts = 0", requestId);
   return r.changes > 0;
 }
 
@@ -58,7 +61,7 @@ export async function listOutbox(userId: string, statuses: OutboxStatus[] = ["qu
   const db = await getDb();
   const marks = statuses.map(() => "?").join(",");
   return db.getAllAsync<OutboxItem>(
-    `SELECT * FROM outbox WHERE user_id = ? AND status IN (${marks}) ORDER BY entered_at`, userId, ...statuses
+    `SELECT * FROM outbox WHERE user_id = ? AND status IN (${marks}) ORDER BY entered_at, rowid`, userId, ...statuses
   );
 }
 
@@ -90,7 +93,7 @@ async function runSync(userId: string): Promise<SyncResult> {
   const db = await getDb();
   const out: SyncResult = { sent: 0, conflicts: 0, stoppedOffline: false };
   const items = await db.getAllAsync<OutboxItem>(
-    "SELECT * FROM outbox WHERE user_id = ? AND status = 'queued' ORDER BY entered_at", userId
+    "SELECT * FROM outbox WHERE user_id = ? AND status = 'queued' ORDER BY entered_at, rowid", userId
   );
   for (const it of items) {
     await db.runAsync("UPDATE outbox SET status = 'sending', attempts = attempts + 1 WHERE request_id = ?", it.request_id);
@@ -128,4 +131,33 @@ async function runSync(userId: string): Promise<SyncResult> {
     }
   }
   return out;
+}
+
+// Keep a save on the phone (no answer from LMS). One queued collection per group and day:
+// saving the same group again replaces the queued one (edit before sync, same request id).
+export async function queueSave(item: {
+  requestId: string; userId: string; kind: string; endpoint: string; payload: any;
+  groupId?: string; entryDate?: string; label?: string; replaceSameGroup?: boolean; triedOnline?: boolean;
+}): Promise<string> {
+  const db = await getDb();
+  if (item.replaceSameGroup && item.groupId) {
+    const existing = await db.getFirstAsync<{ request_id: string }>(
+      "SELECT request_id FROM outbox WHERE user_id = ? AND kind = ? AND group_id = ? AND entry_date IS ? AND status = 'queued'",
+      item.userId, item.kind, item.groupId, item.entryDate ?? null
+    );
+    if (existing && (await updateQueued(existing.request_id, item.payload))) return existing.request_id;
+    if (existing) throw new Error("An earlier save for this group may already be on LMS. Send it first (Unsent entries), then change it with revert.");
+  }
+  const already = await db.getFirstAsync("SELECT 1 FROM outbox WHERE request_id = ?", item.requestId);
+  if (already) return item.requestId; // same tap again: already kept
+  await enqueue(item);
+  return item.requestId;
+}
+
+export async function queuedForGroup(userId: string, groupId: string) {
+  const db = await getDb();
+  return db.getAllAsync<OutboxItem>(
+    "SELECT * FROM outbox WHERE user_id = ? AND group_id = ? AND status IN ('queued','sending','conflict') ORDER BY entered_at, rowid",
+    userId, groupId
+  );
 }

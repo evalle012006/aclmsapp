@@ -54,6 +54,7 @@ async function open(): Promise<SQLite.SQLiteDatabase> {
     );
     CREATE INDEX IF NOT EXISTS outbox_user_status ON outbox (user_id, status, entered_at);
     CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+    CREATE TABLE IF NOT EXISTS snapshot (k TEXT PRIMARY KEY, v TEXT NOT NULL, saved_at TEXT NOT NULL);
   `);
   return db;
 }
@@ -66,7 +67,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
 // Logout / other user: wipe everything. Caller must check unsent items first.
 export async function wipeOfflineData() {
   const db = await getDb();
-  await db.execAsync("DELETE FROM outbox; DELETE FROM meta;");
+  await db.execAsync("DELETE FROM outbox; DELETE FROM meta; DELETE FROM snapshot;");
 }
 
 export async function getMeta(k: string) {

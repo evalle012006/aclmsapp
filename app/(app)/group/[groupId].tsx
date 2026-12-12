@@ -3,6 +3,9 @@ import { ListSkeleton } from "@/components/ListSkeleton";
 import { EmptyState, ErrorBanner } from "@/components/StatusViews";
 import { BigButton, Card, Pill } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { getOfflineMode } from "@/offline/mode";
+import { queueSave, queuedForGroup, type OutboxItem } from "@/offline/outbox";
+import { readThrough } from "@/offline/snapshot";
 import { getErrorMessage } from "@/services/api";
 import {
   getGroup,
@@ -86,6 +89,10 @@ export default function GroupSheetScreen() {
   const [revertMode, setRevertMode] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [reverting, setReverting] = useState(false);
+  const keepLater = useRef<{ payload: any; ids: { interestId: string; saveId: string }; draft: boolean; interestSaved: boolean } | null>(null);
+  const [queued, setQueued] = useState<OutboxItem[]>([]);
+  const [offlineOn, setOfflineOn] = useState(false);
+  const [copyFrom, setCopyFrom] = useState<string | null>(null);
   const revertIds = useRef<{ key: string; id: string; confirmedId: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -93,7 +100,10 @@ export default function GroupSheetScreen() {
     setLoading(true);
     setError(null);
     try {
-      const settings = await getLorSettings(user.designatedBranchId);
+      const offlineMode = await getOfflineMode();
+      setOfflineOn(!!offlineMode);
+      const settingsSnap = await readThrough(`settings:${user.designatedBranchId}`, () => getLorSettings(user.designatedBranchId));
+      const settings = settingsSnap.value;
       const showDate = date ?? settings.currentDate;
       const day = moment(settings.currentDate).day();
       const isWeekend = day === 0 || day === 6;
@@ -101,12 +111,17 @@ export default function GroupSheetScreen() {
       const isToday = showDate === settings.currentDate;
       if (mode === "weekly" && isToday && !isWeekend && !isHoliday) {
         // The web logs and carries on if this fails.
-        await preSaveCollections(groupId, settings.currentDate, user._id).catch(() => undefined);
+        if (!settingsSnap.fromPhone) await preSaveCollections(groupId, settings.currentDate, user._id).catch(() => undefined);
       }
-      const [group, coll] = await Promise.all([
-        getGroup(groupId),
-        getGroupCollection({ groupId, mode, date: showDate, type: isToday ? "current" : "filter" }),
+      const type = isToday ? "current" : "filter";
+      const [groupSnap, collSnap] = await Promise.all([
+        readThrough(`group:${groupId}`, () => getGroup(groupId)),
+        readThrough(`coll:${groupId}:${mode}:${showDate}:${type}`, () => getGroupCollection({ groupId, mode, date: showDate, type })),
       ]);
+      const group = groupSnap.value;
+      const coll = collSnap.value;
+      const phoneCopy = [settingsSnap, groupSnap, collSnap].find((x) => x.fromPhone);
+      setCopyFrom(phoneCopy ? phoneCopy.savedAt : null);
       const base: SheetState = {
         mode,
         date: showDate,
@@ -147,6 +162,10 @@ export default function GroupSheetScreen() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (user) queuedForGroup(user._id, groupId).then(setQueued).catch(() => setQueued([]));
+  }, [user, groupId, sheet]);
 
   const onFieldDone = (index: number, col: "mcbuCol" | "csfCol") => {
     if (!sheet) return;
@@ -192,6 +211,12 @@ export default function GroupSheetScreen() {
       if (pending.current?.key !== key) pending.current = { key, interestId: uuidv4(), saveId: uuidv4() };
       const ids = pending.current;
       let interestSaved = false;
+      keepLater.current = { payload, ids, draft, interestSaved: false };
+      if (offlineOn || copyFrom) {
+        // Offline mode: straight to the outbox (never sent yet, so it can still be edited).
+        await keepOnPhone(false);
+        return;
+      }
       if (payload.interestOnlyRows.length > 0) {
         const res = await saveMcbuInterest(
           sheet.currentDate,
@@ -203,6 +228,7 @@ export default function GroupSheetScreen() {
           throw new SaveRefused(`${failed?.fullName ? failed.fullName + ": " : ""}${res?.message || "MCBU interest could not be saved."} Nothing was saved.`);
         }
         interestSaved = true;
+        keepLater.current.interestSaved = true;
       }
       if (payload.save && payload.cashCollection) {
         const res = await saveCollection(payload.cashCollection, ids.saveId);
@@ -221,10 +247,15 @@ export default function GroupSheetScreen() {
         pending.current = null;
         Alert.alert("Not saved", e.message);
       } else {
-        // No answer from lms: it may or may not have saved. Same ids on the next tap.
+        // No answer from lms: it may or may not have saved. Same ids on the next tap,
+        // or keep it on the phone and let the outbox send it (same ids, so still once).
         Alert.alert(
           "No answer from LMS",
-          `${errText(e)}\n\nCheck your signal and tap the button again. If it already went through, it won't be posted twice.`
+          `${errText(e)}\n\nTap the button again when you have signal, or keep it on this phone and it will be sent automatically. Either way it won't be posted twice.`,
+          [
+            { text: "Try again later", style: "cancel" },
+            { text: "Keep on phone", onPress: () => void keepOnPhone(true) },
+          ]
         );
       }
     } finally {
@@ -282,6 +313,37 @@ export default function GroupSheetScreen() {
     ]);
   };
 
+  // Offline: put the save that got no answer into the outbox, with the ids it was sent with.
+  const keepOnPhone = async (triedOnline = true) => {
+    const k = keepLater.current;
+    if (!k || !sheet || !user) return;
+    try {
+      const label = `${name ?? "Group"}: ${k.draft ? "draft" : "collection"} ${moment(sheet.currentDate).format("MMM D")}`;
+      if (k.payload.interestOnlyRows.length > 0 && !k.interestSaved) {
+        await queueSave({
+          requestId: k.ids.interestId, userId: user._id, kind: "mcbu-interest", triedOnline,
+          endpoint: "/v2/transactions/cash-collections/save-mcbu-interest",
+          payload: { currentDate: sheet.currentDate, rows: k.payload.interestOnlyRows.map((cc: Row) => ({ cashCollectionId: cc._id, mcbuInterest: cc.mcbuInterest })) },
+          groupId, entryDate: sheet.currentDate, label: `${label} (MCBU interest)`, replaceSameGroup: true,
+        });
+      }
+      if (k.payload.save && k.payload.cashCollection) {
+        await queueSave({
+          requestId: k.ids.saveId, userId: user._id, kind: "collection", triedOnline,
+          endpoint: "/v2/transactions/cash-collections/saveV2",
+          payload: { ...k.payload.cashCollection, _clientTimestamp: new Date().toISOString(), _retryAttempt: 0 },
+          groupId, entryDate: sheet.currentDate, label, replaceSameGroup: true,
+        });
+      }
+      pending.current = null;
+      keepLater.current = null;
+      Alert.alert("Kept on this phone", "It will be sent when there is signal. See Unsent entries on the Collection tab.");
+      setQueued(await queuedForGroup(user._id, groupId).catch(() => []));
+    } catch (err) {
+      Alert.alert("Could not keep it", errText(err));
+    }
+  };
+
   const rows = useMemo(
     () => (sheet?.data ?? []).map((cc, index) => ({ cc, index })).filter(({ cc }) => cc.status !== "totals"),
     [sheet]
@@ -317,6 +379,19 @@ export default function GroupSheetScreen() {
                 </View>
                 <Text className="text-gray-600 text-base mt-1">{mode === "daily" ? "Daily" : "Weekly"} collection</Text>
                 {notice ? <Text className="text-amber-800 text-base mt-2">{notice}</Text> : null}
+                {offlineOn || copyFrom ? (
+                  <Text className="text-amber-800 text-base mt-2">
+                    {offlineOn ? "Offline mode is on: saves stay on this phone and are sent when there is signal. " : ""}
+                    {copyFrom ? `Showing the copy downloaded ${moment(copyFrom).format("MMM D, h:mm A")}.` : ""}
+                  </Text>
+                ) : null}
+                {queued.length > 0 ? (
+                  <Text className="text-amber-800 text-base mt-2">
+                    {queued.some((q) => q.status === "conflict")
+                      ? "A save for this group was refused by LMS and needs the Branch Manager. See Unsent entries."
+                      : "A save for this group is on this phone, waiting for signal. The sheet below does not show it yet."}
+                  </Text>
+                ) : null}
                 {sheet.hasDraft ? <Text className="text-brand-700 text-base mt-2">This group has a saved draft.</Text> : null}
                 {canRevert ? (
                   <View className="mt-3">
@@ -723,7 +798,28 @@ function WithdrawalDialog({ sheet, row, onClose }: { sheet: SheetState; row: Row
   const [busy, setBusy] = useState(false);
   const requestId = useRef<{ key: string; id: string } | null>(null);
 
+  const { user } = useAuth();
+  const [canKeep, setCanKeep] = useState(false);
+  // Offline: the withdrawal that got no answer goes to the outbox with the id it was sent with.
+  const keep = async (triedOnline = true) => {
+    const amounts = { mcbuAmount: mcbuAmount || "0", csfAmount: csfAmount || "0" };
+    if (!requestId.current || !user) return;
+    try {
+      await queueSave({
+        requestId: requestId.current.id, userId: user._id, kind: "withdrawal", triedOnline,
+        endpoint: "/v2/transactions/mcbu-withdrawal/save/",
+        payload: withdrawalRequest(sheet, row, amounts),
+        groupId: row.groupId, entryDate: sheet.currentDate, label: `MCBU withdrawal: ${row.fullName}`,
+      });
+      Alert.alert("Kept on this phone", "It will be sent when there is signal. It is pending until the Branch Manager approves it.");
+      onClose(false);
+    } catch (e) {
+      setError(errText(e));
+    }
+  };
+
   const submit = async () => {
+    setCanKeep(false);
     const amounts = { mcbuAmount: mcbuAmount || "0", csfAmount: csfAmount || "0" };
     const err = validateWithdrawal(amounts, limits);
     if (err) {
@@ -732,6 +828,10 @@ function WithdrawalDialog({ sheet, row, onClose }: { sheet: SheetState; row: Row
     }
     const key = `${amounts.mcbuAmount}|${amounts.csfAmount}`;
     if (requestId.current?.key !== key) requestId.current = { key, id: uuidv4() };
+    if (await getOfflineMode()) {
+      await keep(false);
+      return;
+    }
     setBusy(true);
     try {
       const res = await saveMcbuWithdrawal(withdrawalRequest(sheet, row, amounts), requestId.current.id);
@@ -742,7 +842,8 @@ function WithdrawalDialog({ sheet, row, onClose }: { sheet: SheetState; row: Row
         requestId.current = null;
         setError(e.message);
       } else {
-        setError(`${errText(e)}\nCheck your signal and tap Submit again. It won't be filed twice.`);
+        setError(`${errText(e)}\nTap Submit again when you have signal, or keep it on this phone. It won't be filed twice.`);
+        setCanKeep(true);
       }
     } finally {
       setBusy(false);
@@ -772,6 +873,7 @@ function WithdrawalDialog({ sheet, row, onClose }: { sheet: SheetState; row: Row
           {error ? <Text className="text-red-700 text-base mt-2">{error}</Text> : null}
           <View className="gap-3 mt-5">
             <BigButton label="Submit" loading={busy} onPress={() => void submit()} />
+            {canKeep ? <BigButton label="Keep on phone, send later" variant="secondary" disabled={busy} onPress={() => void keep(true)} /> : null}
             <BigButton label="Cancel" variant="secondary" disabled={busy} onPress={() => onClose(false)} />
           </View>
         </View>

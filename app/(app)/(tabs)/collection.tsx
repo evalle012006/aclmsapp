@@ -4,6 +4,9 @@ import { EmptyState, ErrorBanner } from "@/components/StatusViews";
 import { Card, Pill } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { useOffline } from "@/offline/useOffline";
+import { readThrough } from "@/offline/snapshot";
+import { OfflineModeCard } from "@/components/OfflineModeCard";
+import { BranchOfflineLocks } from "@/components/BranchOfflineLocks";
 import { getErrorMessage } from "@/services/api";
 import { getBranchLos, getGroupSummaries, getLoGroups, getSystemDate } from "@/services/collection";
 import type { GroupSummary } from "@/utils/group-summary";
@@ -70,7 +73,7 @@ export default function CollectionScreen() {
   const [date, setDate] = useState<string | null>(null);
   const [loId, setLoId] = useState<string | null>(isBm ? null : user?._id ?? null);
 
-  const systemDate = useQuery({ queryKey: ["system-date"], queryFn: getSystemDate, staleTime: 5 * 60 * 1000 });
+  const systemDate = useQuery({ queryKey: ["system-date"], queryFn: async () => (await readThrough("system-date", getSystemDate)).value, staleTime: 5 * 60 * 1000 });
   const selectedDate = date ?? systemDate.data ?? null;
 
   const los = useQuery({
@@ -82,14 +85,14 @@ export default function CollectionScreen() {
 
   const groups = useQuery({
     queryKey: ["lo-groups", activeLoId, mode],
-    queryFn: () => getLoGroups(activeLoId!, mode),
+    queryFn: async () => (await readThrough(`lo-groups:${activeLoId}:${mode}`, () => getLoGroups(activeLoId!, mode))).value,
     enabled: !!activeLoId,
   });
   const groupIds = useMemo(() => (groups.data ?? []).map((g) => g._id), [groups.data]);
 
   const summaries = useQuery({
     queryKey: ["group-summaries", groupIds, selectedDate, mode],
-    queryFn: () => getGroupSummaries({ groupIds, date: selectedDate!, systemDate: systemDate.data!, mode }),
+    queryFn: async () => (await readThrough(`summaries:${JSON.stringify(groupIds)}:${selectedDate}:${mode}`, () => getGroupSummaries({ groupIds, date: selectedDate!, systemDate: systemDate.data!, mode }))).value,
     enabled: groupIds.length > 0 && !!selectedDate && !!systemDate.data,
   });
 
@@ -104,6 +107,8 @@ export default function CollectionScreen() {
       contentContainerClassName="p-4 gap-3"
       refreshControl={<RefreshControl refreshing={summaries.isRefetching} onRefresh={() => { void summaries.refetch(); }} />}
     >
+      <OfflineModeCard />
+      <BranchOfflineLocks />
       {offline.unsent > 0 || offline.online === false ? (
         <Pressable onPress={() => router.push("/(app)/outbox" as Href)} accessibilityRole="button" accessibilityLabel="Unsent entries">
           <Card className="border border-amber-300">

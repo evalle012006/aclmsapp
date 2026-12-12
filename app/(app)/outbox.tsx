@@ -75,7 +75,7 @@ export default function OutboxScreen() {
             </View>
             <Text className="text-gray-600 text-base">Entered {moment(item.entered_at).format("MMM D, h:mm A")}</Text>
             {item.last_error ? <Text className="text-gray-700 text-base mt-1">{item.last_error}</Text> : null}
-            {item.status === "queued" ? (
+            {item.status === "queued" && item.attempts === 0 ? (
               <View className="mt-2"><BigButton label="Delete" variant="secondary" icon="trash-outline" onPress={() => remove(item)} /></View>
             ) : null}
           </Card>
