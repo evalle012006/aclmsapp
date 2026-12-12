@@ -1,4 +1,4 @@
-import { getLoGroups, getGroupSummaries, getSystemDate } from "@/services/collection";
+import { getLafMembers, getLoGroups, getGroupSummaries, getSystemDate } from "@/services/collection";
 import { getGroup, getGroupCollection, getLorSettings, type LorMode } from "@/services/lor";
 import type { StaffUser } from "@/types/api";
 import { putSnap } from "./snapshot";
@@ -25,6 +25,11 @@ export async function downloadForField(user: StaffUser, onProgress?: (done: numb
     ]);
     await putSnap(`group:${g._id}`, group);
     await putSnap(`coll:${g._id}:${mode}:${settings.currentDate}:current`, coll);
+    // Members for the offline LAF (reloan / pending): only groups with a valid QR; optional.
+    const qr = g as unknown as { qrToken?: string; qrExpiresAt?: string };
+    if (qr.qrToken && qr.qrExpiresAt && new Date(qr.qrExpiresAt).getTime() > Date.now()) {
+      await getLafMembers(g._id, qr.qrToken).then((m) => putSnap(`laf-members:${g._id}`, m)).catch(() => undefined);
+    }
     onProgress?.(++done, groups.length);
   }
   return { groups: groups.length, date: settings.currentDate };

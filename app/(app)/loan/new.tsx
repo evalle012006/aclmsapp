@@ -4,6 +4,10 @@ import { Banner, Chips, Field, ReadOnly, Select, type Option } from "@/component
 import { BigButton, Card } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { queueSave } from "@/offline/outbox";
+import { isNoAnswer } from "@/offline/snapshot";
+import type { PendingUpload } from "@/offline/uploads";
+import { File } from "expo-file-system";
+
 import { getErrorMessage } from "@/services/api";
 import * as Loans from "@/services/loans";
 import { getLorSettings, SaveRefused, type LorSettings } from "@/services/lor";
@@ -17,6 +21,11 @@ import moment from "moment";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, View } from "react-native";
 import { v4 as uuidv4 } from "uuid";
+
+class PhotoNoAnswer extends Error {
+  constructor(public cause: unknown) { super("No answer during photo upload"); }
+}
+// (photo upload got no answer: offer to keep the application with its photos)
 
 // Add Loan Application, as on the web (transactions/loan-applications/add). Same lists, same
 // checks and the same saved loan: the checks and the payload come from lms's loan-engine.
@@ -517,16 +526,38 @@ export default function NewLoanScreen() {
     }
     const payload = built.values;
     setBusy(true);
+    // Photos need signal. With no answer during upload, the whole application (photos included)
+    // can wait on the phone: the outbox uploads them first, then sends the save (offline/uploads).
+    const keepWithPhotos = async (err: unknown) => {
+      const requestId = attempt.current?.id ?? uuidv4();
+      const uploads: PendingUpload[] = [];
+      if (guarantorPhoto) uploads.push({ field: "guarantorPhotoKey", origin: "guarantor-photos", uuid: client?._id || `guarantor-${requestId}`, base64: await new File(guarantorPhoto).base64() });
+      if (guarantorId) uploads.push({ field: "guarantorIdPhotoKey", origin: "guarantor-id-photos", uuid: client?._id || `guarantor-id-${requestId}`, base64: await new File(guarantorId).base64() });
+      Alert.alert("No answer from LMS", `${getErrorMessage(err)}\n\nKeep the application and its photos on this phone? They will be sent when there is signal, and it will not be added twice.`, [
+        { text: "Try again later", style: "cancel" },
+        {
+          text: "Keep on phone",
+          onPress: () =>
+            void queueSave({
+              requestId, userId: user._id, kind: "loan", endpoint: "/v2/transactions/loans/save",
+              payload: { ...payload, guarantorPhotoKey: null, guarantorIdPhotoKey: null, __uploads: uploads },
+              groupId: payload.groupId, label: `New loan: ${payload.fullName ?? client?.fullName ?? ""} (with photos)`,
+            })
+              .then(() => Alert.alert("Kept on this phone", "It will be sent when there is signal.", [{ text: "OK", onPress: () => router.back() }]))
+              .catch((e2) => Alert.alert("Could not keep it", e2?.message ?? String(e2))),
+        },
+      ]);
+    };
     try {
+      const uploadOrKeep = (uri: string, origin: string, uuid: string, msg: string) =>
+        Loans.uploadPhoto(uri, origin, uuid).catch((e) => {
+          throw isNoAnswer(e) ? new PhotoNoAnswer(e) : new SaveRefused(msg);
+        });
       payload.guarantorPhotoKey = guarantorPhoto
-        ? await Loans.uploadPhoto(guarantorPhoto, "guarantor-photos", client?._id || `guarantor-${Date.now()}`).catch(() => {
-            throw new SaveRefused("Failed to upload guarantor photo. Please try again before saving.");
-          })
+        ? await uploadOrKeep(guarantorPhoto, "guarantor-photos", client?._id || `guarantor-${Date.now()}`, "Failed to upload guarantor photo. Please try again before saving.")
         : null;
       payload.guarantorIdPhotoKey = guarantorId
-        ? await Loans.uploadPhoto(guarantorId, "guarantor-id-photos", client?._id || `guarantor-id-${Date.now()}`).catch(() => {
-            throw new SaveRefused("Failed to upload guarantor ID. Please try again before saving.");
-          })
+        ? await uploadOrKeep(guarantorId, "guarantor-id-photos", client?._id || `guarantor-id-${Date.now()}`, "Failed to upload guarantor ID. Please try again before saving.")
         : null;
 
       const { modifiedDate: _m, ...forKey } = payload;
@@ -564,7 +595,8 @@ export default function NewLoanScreen() {
         { text: "OK", onPress: () => router.back() },
       ]);
     } catch (e) {
-      if (e instanceof SaveRefused) Alert.alert("Not saved", e.message);
+      if (e instanceof PhotoNoAnswer) await keepWithPhotos(e.cause).catch((e2) => Alert.alert("Could not keep it", String(e2?.message ?? e2)));
+      else if (e instanceof SaveRefused) Alert.alert("Not saved", e.message);
       else if (attempt.current) {
         // Photos (if any) are already uploaded, so the save itself can wait on the phone with
         // the same request id: still added once. The guarantor check runs on the web later.

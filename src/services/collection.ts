@@ -62,3 +62,11 @@ export async function getGroupSummaries(params: {
   const rows = unwrap<RawGroupRow[]>(data, "data") ?? [];
   return summarizeGroups(rows, params.date !== params.systemDate);
 }
+
+// Offline LAF for existing members: the same cache the web's "Prepare for Field" loads
+// (lms public/laf/lookup-client mode=all; needs the group's valid QR token).
+export async function getLafMembers(groupId: string, qrToken: string) {
+  const { data } = await api.get("/public/laf/lookup-client", { params: { groupId, mode: "all", qrToken }, timeout: 30000 });
+  if (!data?.success) throw new Error(data?.message ?? "Could not load the members.");
+  return data.clients as any[];
+}

@@ -28,6 +28,7 @@ export default function AppLayout() {
       <Stack.Screen name="ci-offline" options={{ title: "CI (offline)" }} />
       <Stack.Screen name="approvals" options={{ title: "Loan approval" }} />
       <Stack.Screen name="loan/edit/[loanId]" options={{ title: "Edit loan application" }} />
+      <Stack.Screen name="loan/final-approve" options={{ title: "Final approval" }} />
     </Stack>
     </AppLockGate>
   );

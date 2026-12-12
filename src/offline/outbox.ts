@@ -1,5 +1,6 @@
 import { api } from "@/services/api";
 import { getDb } from "./db";
+import { hasUploads, runUploads } from "./uploads";
 
 // Outbox: a save tapped on the phone is stored here with its request id and sent when there
 // is signal. The request id is made once, when staff tap Save, and never changes, so lms
@@ -98,7 +99,13 @@ async function runSync(userId: string): Promise<SyncResult> {
   for (const it of items) {
     await db.runAsync("UPDATE outbox SET status = 'sending', attempts = attempts + 1 WHERE request_id = ?", it.request_id);
     try {
-      const res = await api.post(it.endpoint, JSON.parse(it.payload), {
+      // Only items that carry photos (Add Loan kept on phone): upload them first. A failed
+      // upload has no answer from LMS either, so it is handled like no signal below.
+      let body0 = JSON.parse(it.payload);
+      if (hasUploads(body0)) {
+        body0 = await runUploads(body0, (p) => db.runAsync("UPDATE outbox SET payload = ? WHERE request_id = ?", JSON.stringify(p), it.request_id).then(() => undefined));
+      }
+      const res = await api.post(it.endpoint, body0, {
         headers: { "X-Request-Id": it.request_id, "X-Entered-At": it.entered_at, "X-Offline": "1" },
         timeout: 60000,
         validateStatus: () => true,

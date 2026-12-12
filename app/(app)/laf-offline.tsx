@@ -4,7 +4,9 @@ import { BigButton, Card } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { listOutbox, queueSave } from "@/offline/outbox";
 import { readThrough } from "@/offline/snapshot";
-import { getLoGroups } from "@/services/collection";
+import { getLafMembers, getLoGroups } from "@/services/collection";
+import { classifyMember, EXISTING_REQUIRED, memberPayload, searchCached, type CachedClient, type FoundMember } from "@/utils/laf-existing";
+import { Chips } from "@/components/FormFields";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { router, Stack } from "expo-router";
@@ -15,8 +17,10 @@ import { v4 as uuidv4 } from "uuid";
 // Native loan application (LAF) that works without signal: a NEW client (prospect) filled in
 // on this phone. It is kept in the outbox and sent to lms /v2/laf/sync (the same endpoint as
 // the web's offline LAF queue), then goes to CI like any LAF. The offlineId is the request id,
-// so a resend never creates a second application. Existing-client lookups need signal: use the
-// online form for reloans.
+// so a resend never creates a second application. Existing members (reloan / pending) are
+// found in the member list saved by "Prepare for field" (or loaded now if there is signal),
+// same as the web's offline lookup. Face liveness is skipped offline, as on the web (it is
+// captured at disbursement).
 
 const ID_TYPES = [
   ["philsys", "PhilSys / National ID"], ["passport", "Passport"], ["drivers", "Driver's License"],
@@ -62,6 +66,12 @@ export default function OfflineLafScreen() {
   const [photos, setPhotos] = useState<{ laf?: string; id?: string; selfie?: string }>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [kind, setKind] = useState<"new" | "existing">("new");
+  const [members, setMembers] = useState<CachedClient[] | null>(null);
+  const [lookName, setLookName] = useState("");
+  const [lookSlot, setLookSlot] = useState("");
+  const [matches, setMatches] = useState<CachedClient[]>([]);
+  const [member, setMember] = useState<FoundMember | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -75,15 +85,43 @@ export default function OfflineLafScreen() {
   const group = usable.find((g) => g._id === groupId);
   const set = (k: string) => (t: string) => setV((p) => ({ ...p, [k]: t }));
 
+  useEffect(() => {
+    setMembers(null); setMatches([]); setMember(null);
+    if (!group || kind !== "existing") return;
+    readThrough(`laf-members:${group._id}`, () => getLafMembers(group._id, group.qrToken))
+      .then((s) => setMembers(s.value))
+      .catch(() => setMembers([]));
+  }, [group, kind]);
+
+  const lookup = () => {
+    setMember(null);
+    if (!members?.length) return Alert.alert("No member list", "Use Prepare for field while online first.");
+    const found = searchCached(members, lookName, lookSlot);
+    if (!found.length) return Alert.alert("Not found", "Member not found in the saved list. Check the name or slot number.");
+    setMatches(found);
+    if (found.length === 1) pick(found[0]);
+  };
+  const pick = (c: CachedClient) => {
+    const r = classifyMember(c);
+    if ("error" in r) return Alert.alert("Cannot continue", r.error);
+    setMember(r);
+    setMatches([]);
+  };
+
   const save = async () => {
     const e: Record<string, string> = {};
-    for (const [k, label] of REQUIRED) if (!String(v[k] ?? "").trim()) e[k] = `${label} is required`;
-    if (v.birthdate && !/^\d{4}-\d{2}-\d{2}$/.test(v.birthdate)) e.birthdate = "Use YYYY-MM-DD";
+    const existing = kind === "existing";
+    if (existing && !member) return Alert.alert("Member", "Find the member first.");
+    for (const [k, label] of existing ? EXISTING_REQUIRED : REQUIRED) if (!String(v[k] ?? "").trim()) e[k] = `${label} is required`;
+    if (!existing && v.birthdate && !/^\d{4}-\d{2}-\d{2}$/.test(v.birthdate)) e.birthdate = "Use YYYY-MM-DD";
     if (v.loanAmount && !(parseFloat(v.loanAmount) > 0)) e.loanAmount = "Enter an amount";
     setErrors(e);
     if (!group) return Alert.alert("Group", "Pick a group with a valid QR (generate one online first).");
     if (Object.keys(e).length) return Alert.alert("Please fix these first", Object.values(e).join("\n"));
-    if (!photos.laf || !photos.id || !photos.selfie) return Alert.alert("Photos", "Take all three photos: the LAF form, the ID, and the selfie with the ID.");
+    const needsId = !existing || !!member?.needsId;
+    if (!photos.laf || (needsId && (!photos.id || !photos.selfie))) {
+      return Alert.alert("Photos", needsId ? "Take all three photos: the LAF form, the ID, and the selfie with the ID." : "Take the photo of the LAF form.");
+    }
     if (!user) return;
     setBusy(true);
     try {
@@ -96,12 +134,13 @@ export default function OfflineLafScreen() {
         ...Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x).trim()])),
         loanAmount: parseFloat(v.loanAmount ?? "") || 0,
         governmentIdType: v.governmentIdType || null,
+        ...(existing && member ? memberPayload(member) : {}),
         lafPhotoBase64: photos.laf, idPhotoBase64: photos.id, selfieBase64: photos.selfie,
         enteredAt: new Date().toISOString(),
       };
       await queueSave({
         requestId: offlineId, userId: user._id, kind: "laf", endpoint: "/v2/laf/sync", payload,
-        groupId: group._id, label: `LAF: ${String(v.lastName).toUpperCase()}, ${String(v.firstName).toUpperCase()} (${group.name})`,
+        groupId: group._id, label: `LAF${existing ? ` (${member!.clientType})` : ""}: ${String(existing ? member!.client.lastName : v.lastName).toUpperCase()}, ${String(existing ? member!.client.firstName : v.firstName).toUpperCase()} (${group.name})`,
       });
       Alert.alert("Saved on this phone", "It will be sent when there is signal, then goes to CI. Remember: the group's QR must still be valid when it is sent.", [
         { text: "OK", onPress: () => router.back() },
@@ -124,12 +163,33 @@ export default function OfflineLafScreen() {
   return (
     <ScrollView className="flex-1 bg-gray-50" contentContainerClassName="p-4 gap-3" keyboardShouldPersistTaps="handled">
       <Stack.Screen options={{ title: "New application (offline)" }} />
-      <Banner tone="info" title="Works without signal" text="For new clients. Saved on this phone and sent later. For a reloan or an existing client, use the online form." />
+      <Banner tone="info" title="Works without signal" text="Saved on this phone and sent later. For existing members, use Prepare for field first so their list is on the phone." />
       {fromPhone ? <Text className="text-amber-800 text-base">Groups from the last download.</Text> : null}
       <Card>
         <Select label="Group" value={groupId} onChange={setGroupId}
           options={usable.map((g) => ({ value: g._id, label: g.name, hint: `QR valid until ${new Date(g.qrExpiresAt).toLocaleDateString()}` }))}
           placeholder={usable.length ? "Select a group" : "No group with a valid QR"} />
+        <Chips options={[{ value: "new", label: "New client" }, { value: "existing", label: "Existing member" }]} value={kind} onChange={(x) => setKind(x as "new" | "existing")} />
+      </Card>
+      {kind === "existing" ? (
+        <Card>
+          {members === null && group ? <Text className="text-gray-600 text-base">Loading the member list...</Text> : null}
+          <Field label="Last name" value={lookName} onChangeText={setLookName} autoCapitalize="characters" />
+          <Field label="Slot No. (optional)" value={lookSlot} onChangeText={setLookSlot} keyboardType="number-pad" />
+          <BigButton label="Find member" variant="secondary" icon="search-outline" onPress={lookup} />
+          {matches.length > 1 ? (
+            <Select label="Pick the member" value={null} onChange={(id) => pick(matches.find((c) => c._id === id)!)}
+              options={matches.map((c) => ({ value: c._id, label: `${c.lastName}, ${c.firstName}`, hint: (c.loans ?? []).map((l) => `slot ${l.slotNo}`).join(", ") }))} />
+          ) : null}
+          {member ? (
+            <Text className="text-gray-900 text-base font-semibold mt-2">
+              {`${member.client.lastName}, ${member.client.firstName} · slot ${member.slotNo} · ${member.clientType === "reloan" ? "Reloan" : "Pending"}`}
+            </Text>
+          ) : null}
+        </Card>
+      ) : null}
+      {kind === "new" ? (<>
+      <Card>
         <Field label="First name" value={v.firstName} onChangeText={set("firstName")} error={errors.firstName} autoCapitalize="characters" />
         <Field label="Middle name" value={v.middleName} onChangeText={set("middleName")} error={errors.middleName} autoCapitalize="characters" />
         <Field label="Last name" value={v.lastName} onChangeText={set("lastName")} error={errors.lastName} autoCapitalize="characters" />
@@ -144,6 +204,7 @@ export default function OfflineLafScreen() {
         <Field label="Zip code" value={v.addressZipCode} onChangeText={set("addressZipCode")} keyboardType="number-pad" />
         <Field label="Landmark" value={v.landmark} onChangeText={set("landmark")} />
       </Card>
+      </>) : null}
       <Card>
         <Field label="Loan amount" value={v.loanAmount} onChangeText={set("loanAmount")} error={errors.loanAmount} keyboardType="decimal-pad" />
         <Field label="Loan purpose" value={v.loanPurpose} onChangeText={set("loanPurpose")} error={errors.loanPurpose} />
@@ -156,8 +217,10 @@ export default function OfflineLafScreen() {
         <Select label="Government ID type" value={v.governmentIdType ?? null} onChange={set("governmentIdType")} options={ID_TYPES} />
         <Field label="Government ID number" value={v.governmentIdNumber} onChangeText={set("governmentIdNumber")} />
         <Photo k="laf" label="Photo of the LAF form" />
-        <Photo k="id" label="Photo of the ID" />
-        <Photo k="selfie" label="Selfie with the ID" selfie />
+        {kind === "new" || member?.needsId ? (<>
+          <Photo k="id" label="Photo of the ID" />
+          <Photo k="selfie" label="Selfie with the ID" selfie />
+        </>) : null}
       </Card>
       <BigButton label="Save on this phone" icon="save-outline" loading={busy} onPress={() => void save()} />
     </ScrollView>

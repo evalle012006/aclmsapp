@@ -14,8 +14,8 @@ import { approvalContext, approvalRows, approveByBatch, ldfUnapprove, listApprov
 import { getLorSettings } from "@/services/lor";
 import { peso } from "@/utils/format";
 import { Ionicons } from "@expo/vector-icons";
-import { Stack } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { router, Stack, useFocusEffect, type Href } from "expo-router";
+import { useCallback, useRef, useState } from "react";
 import { Alert, FlatList, Modal, Pressable, TextInput, View } from "react-native";
 import { v4 as uuidv4 } from "uuid";
 
@@ -26,7 +26,8 @@ import { v4 as uuidv4 } from "uuid";
 // Gates and blockers come from lms (approval-context); at action time the rows are re-read
 // fresh (approval-rows) and the action stops if anything is now blocked or no longer pending.
 // Branches on the v2 client flow need the disbursement photo + face check before final
-// approval: that step stays on the web for now.
+// approval: that opens the web's own DisbursementPhotoModal (loan/final-approve, lms
+// /mobile/loan-final-approve) after the same fresh-row check here.
 
 type Ctx = Record<string, { blockers: { message: string }[]; finalBlockers?: { message: string }[]; transactionClosed?: boolean }>;
 
@@ -80,9 +81,12 @@ export default function ApprovalsScreen() {
     }
   }, [user, tab]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // Also on return from the final-approval camera step.
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load])
+  );
 
   if (user?.role?.rep !== 3) {
     return <EmptyState message="Loan approval in the app is for Branch Managers." />;
@@ -170,7 +174,7 @@ export default function ApprovalsScreen() {
     const f = await fresh(ids, "application");
     if (!f) return;
     if (branch?.clientFlowVersion === "v2") {
-      return void Alert.alert("Use the web for this step", "This branch needs the disbursement photo and client face check before final approval. Please do the final approval on the LMS website.");
+      return void router.push(`/loan/final-approve?ids=${encodeURIComponent(f.rows.map((r: any) => r._id).join(","))}` as Href);
     }
     const problems = collectMissingInfo(f.rows);
     if (problems.length) return void Alert.alert("Missing info", `${problems.join("\n")}\n\nPlease update each missing info before approving.`);
@@ -230,7 +234,7 @@ export default function ApprovalsScreen() {
             </View>
             {error ? <ErrorBanner message={error} onRetry={() => void load()} /> : null}
             {tab === "application" && branch?.clientFlowVersion === "v2" ? (
-              <Card><Text className="text-amber-800 text-base">This branch needs the disbursement photo and face check for final approval. That step is on the LMS website for now.</Text></Card>
+              <Card><Text className="text-gray-700 text-base">This branch needs the disbursement photo and face check: Final approve opens the camera step.</Text></Card>
             ) : null}
           </View>
         }
