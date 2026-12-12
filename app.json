@@ -11,7 +11,14 @@
       "icon": "./assets/expo.icon",
       "associatedDomains": [
         "webcredentials:lmsv2.ambercashph.com"
-      ]
+      ],
+      "bundleIdentifier": "com.ambercashph.lmsstaff",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Take photos of loan forms, IDs, guarantors and the disbursement photo.",
+        "NSPhotoLibraryUsageDescription": "Pick a guarantor photo or ID from your photos.",
+        "NSFaceIDUsageDescription": "Use Face ID to unlock the app and sign in with a passkey.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -21,10 +28,12 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.xdonie11.aclmsapp",
+      "package": "com.ambercashph.lmsstaff",
       "permissions": [
         "android.permission.USE_BIOMETRIC",
-        "android.permission.USE_FINGERPRINT",
+        "android.permission.USE_FINGERPRINT"
+      ],
+      "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
       ]
     },
@@ -53,7 +62,8 @@
         "expo-image-picker",
         {
           "cameraPermission": "Allow AC LMS to take photos of the guarantor and their ID for a loan application.",
-          "photosPermission": "Allow AC LMS to pick a guarantor photo or ID from your photos."
+          "photosPermission": "Allow AC LMS to pick a guarantor photo or ID from your photos.",
+          "microphonePermission": false
         }
       ],
       [
@@ -78,6 +88,6 @@
         "projectId": "7953e00a-bfca-4616-b413-0f46f2be4520"
       }
     },
-    "owner": "xdonie11"
+    "owner": "ambercashph"
   }
 }
