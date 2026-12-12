@@ -1,5 +1,6 @@
 import { Text } from "@/components/AppText";
 import { Avatar } from "@/components/Avatar";
+import { PasskeyCard } from "@/components/PasskeyCard";
 import { BigButton, Card, SettingRow } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { usePrefs, type TextSize } from "@/context/PreferencesContext";
@@ -61,6 +62,7 @@ export default function ProfileScreen() {
         <Row label="Collection" value={user?.transactionType} />
         {user?.role?.rep === 4 && <Row label="LO No." value={user?.loNo} />}
       </Card>
+      <PasskeyCard />
       <Card>
         <Text className="text-gray-900 text-lg font-bold mb-3">Text size</Text>
         <View className="flex-row gap-2">

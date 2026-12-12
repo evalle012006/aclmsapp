@@ -8,7 +8,10 @@
     "scheme": "aclmsapp",
     "userInterfaceStyle": "light",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/expo.icon",
+      "associatedDomains": [
+        "webcredentials:lmsv2.ambercashph.com"
+      ]
     },
     "android": {
       "adaptiveIcon": {

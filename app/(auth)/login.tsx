@@ -3,6 +3,8 @@ import { BigButton } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
 import { getErrorMessage } from "@/services/api";
 import { loginStaff } from "@/services/auth-service";
+import { loginWithPasskey, PasskeyCancelled, passkeysSupported } from "@/services/passkey";
+import type { StaffLoginResponse } from "@/types/api";
 import { getLastIdentifier, hasBiometricPreference, setLastIdentifier } from "@/services/auth-storage";
 import { router, type Href } from "expo-router";
 import { useEffect, useState } from "react";
@@ -18,10 +20,47 @@ export default function LoginScreen() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [passkeyLoading, setPasskeyLoading] = useState(false);
 
   useEffect(() => {
     getLastIdentifier().then((v) => v && setEmail(v));
   }, []);
+
+  // Shared by the password and passkey sign-in: same role and password-change rules.
+  async function finish(res: StaffLoginResponse, identifier: string | null) {
+    if (!res.success || !res.user) {
+      setError(res.message ?? "Email or password is incorrect.");
+      return;
+    }
+    const { token, refreshToken, ...user } = res.user;
+    if (!ALLOWED_REPS.includes(user.role?.rep)) {
+      setError("This app is for Loan Officers and Branch Managers.");
+      return;
+    }
+    if (user.mustChangePassword) {
+      // ASSUMPTION: password change stays on the web app for now.
+      setError("Please change your password on the LMS website first, then sign in here.");
+      return;
+    }
+    await setLastIdentifier(identifier ?? user.email ?? "");
+    await signIn(token, refreshToken ?? null, user);
+    // First sign-in on this phone: offer the biometric lock once.
+    router.replace(((await hasBiometricPreference()) ? "/(app)/(tabs)" : "/(auth)/setup-biometric") as Href);
+  }
+
+  async function handlePasskey() {
+    setError(null);
+    setPasskeyLoading(true);
+    try {
+      await finish(await loginWithPasskey(), null);
+    } catch (e) {
+      if (e instanceof PasskeyCancelled) return;
+      const m = getErrorMessage(e);
+      setError(m === "Something went wrong. Please try again." && e instanceof Error ? e.message : m);
+    } finally {
+      setPasskeyLoading(false);
+    }
+  }
 
   async function handleLogin() {
     if (!email.trim() || !password) {
@@ -31,25 +70,7 @@ export default function LoginScreen() {
     setError(null);
     setLoading(true);
     try {
-      const res = await loginStaff({ email, password });
-      if (!res.success || !res.user) {
-        setError(res.message ?? "Email or password is incorrect.");
-        return;
-      }
-      const { token, refreshToken, ...user } = res.user;
-      if (!ALLOWED_REPS.includes(user.role?.rep)) {
-        setError("This app is for Loan Officers and Branch Managers.");
-        return;
-      }
-      if (user.mustChangePassword) {
-        // ASSUMPTION: password change stays on the web app for now.
-        setError("Please change your password on the LMS website first, then sign in here.");
-        return;
-      }
-      await setLastIdentifier(email.trim());
-      await signIn(token, refreshToken ?? null, user);
-      // First sign-in on this phone: offer the biometric lock once.
-      router.replace(((await hasBiometricPreference()) ? "/(app)/(tabs)" : "/(auth)/setup-biometric") as Href);
+      await finish(await loginStaff({ email, password }), email.trim());
     } catch (e) {
       const m = getErrorMessage(e);
       setError(m === "Something went wrong. Please try again." && e instanceof Error ? e.message : m);
@@ -99,6 +120,11 @@ export default function LoginScreen() {
           )}
 
           <BigButton label="Sign in" onPress={handleLogin} loading={loading} />
+          {passkeysSupported() ? (
+            <View className="mt-3">
+              <BigButton label="Sign in with passkey" variant="secondary" icon="finger-print-outline" onPress={handlePasskey} loading={passkeyLoading} />
+            </View>
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
