@@ -51,7 +51,8 @@ export default function LoginScreen() {
       // First sign-in on this phone: offer the biometric lock once.
       router.replace(((await hasBiometricPreference()) ? "/(app)/(tabs)" : "/(auth)/setup-biometric") as Href);
     } catch (e) {
-      setError(getErrorMessage(e));
+      const m = getErrorMessage(e);
+      setError(m === "Something went wrong. Please try again." && e instanceof Error ? e.message : m);
     } finally {
       setLoading(false);
     }

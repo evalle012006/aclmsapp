@@ -52,6 +52,12 @@
           "cameraPermission": "Allow AC LMS to take photos of the guarantor and their ID for a loan application.",
           "photosPermission": "Allow AC LMS to pick a guarantor photo or ID from your photos."
         }
+      ],
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
       ]
     ],
     "experiments": {

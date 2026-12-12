@@ -6,7 +6,7 @@ import { getBiometricPreference, getLastIdentifier } from "@/services/auth-stora
 import { isBiometricAvailable, promptBiometric } from "@/services/biometric-service";
 import { Ionicons } from "@expo/vector-icons";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, AppStateStatus, Image, Pressable, TextInput, View } from "react-native";
+import { ActivityIndicator, AppState, AppStateStatus, Image, Pressable, TextInput, View, Alert } from "react-native";
 
 const MAX_BIOMETRIC_ATTEMPTS_BEFORE_PASSWORD_OPTION = 3;
 
@@ -184,7 +184,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         </View>
       )}
 
-      <Pressable onPress={() => void signOut()} accessibilityRole="button" className="min-h-[48px] justify-center">
+      <Pressable onPress={() => signOut().catch((e) => Alert.alert("Cannot sign out", e?.message ?? String(e)))} accessibilityRole="button" className="min-h-[48px] justify-center">
         <Text className="text-gray-600 text-base">Not you? Sign out</Text>
       </Pressable>
     </View>

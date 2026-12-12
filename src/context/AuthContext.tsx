@@ -10,6 +10,8 @@ import {
   setToken,
 } from "@/services/auth-storage";
 import type { StaffUser } from "@/types/api";
+import { getMeta, OfflineUnavailable, setMeta, wipeOfflineData } from "@/offline/db";
+import { unsentCount } from "@/offline/outbox";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
@@ -57,6 +59,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(
     async (token: string, refreshToken: string | null, newUser: StaffUser) => {
       // React Query keys aren't scoped per user, so clear on every sign-in.
+      // One staff per device (Donie): another user may not sign in over unsent offline saves.
+      const owner = await offlineOwner();
+      if (owner && owner !== newUser._id) {
+        if ((await unsentCount(owner).catch(() => 0)) > 0) {
+          throw new Error("This phone has unsent offline entries from another staff member. They must sign in and send them first.");
+        }
+        await wipeOfflineData().catch(() => undefined);
+      }
+      await setMeta("owner", newUser._id).catch(() => undefined);
       queryClient.clear();
       await setToken(token);
       if (refreshToken) await setRefreshToken(refreshToken);
@@ -67,13 +78,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [queryClient]
   );
 
+  // Blocked while offline entries are unsent; after that, logout wipes the downloaded data.
   const signOut = useCallback(async () => {
+    if (user && (await unsentCount(user._id).catch(() => 0)) > 0) {
+      throw new UnsentOfflineData();
+    }
+    await wipeOfflineData().catch(() => undefined);
     await logoutRequest(await getRefreshToken());
     await clearToken();
     justSignedInRef.current = false;
     setUser(null);
     queryClient.clear();
-  }, [queryClient]);
+  }, [queryClient, user]);
 
   const consumeJustSignedIn = useCallback(() => {
     justSignedInRef.current = false;
@@ -98,4 +114,19 @@ export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used within AuthProvider");
   return ctx;
+}
+
+export class UnsentOfflineData extends Error {
+  constructor() {
+    super("You have offline entries that have not been sent yet. Get signal and send them before signing out.");
+  }
+}
+
+async function offlineOwner(): Promise<string | null> {
+  try {
+    return await getMeta("owner");
+  } catch (e) {
+    if (e instanceof OfflineUnavailable) return null;
+    return null;
+  }
 }

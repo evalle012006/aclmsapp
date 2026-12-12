@@ -3,13 +3,14 @@ import { ListSkeleton } from "@/components/ListSkeleton";
 import { EmptyState, ErrorBanner } from "@/components/StatusViews";
 import { Card, Pill } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
+import { useOffline } from "@/offline/useOffline";
 import { getErrorMessage } from "@/services/api";
 import { getBranchLos, getGroupSummaries, getLoGroups, getSystemDate } from "@/services/collection";
 import type { GroupSummary } from "@/utils/group-summary";
 import { peso } from "@/utils/format";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
-import { router } from "expo-router";
+import { router, type Href } from "expo-router";
 import { useMemo, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, View } from "react-native";
 
@@ -95,6 +96,7 @@ export default function CollectionScreen() {
   const error = systemDate.error ?? los.error ?? groups.error ?? summaries.error;
   const loading = systemDate.isLoading || los.isLoading || groups.isLoading || summaries.isLoading;
   const isToday = selectedDate === systemDate.data;
+  const offline = useOffline();
 
   return (
     <ScrollView
@@ -102,6 +104,16 @@ export default function CollectionScreen() {
       contentContainerClassName="p-4 gap-3"
       refreshControl={<RefreshControl refreshing={summaries.isRefetching} onRefresh={() => { void summaries.refetch(); }} />}
     >
+      {offline.unsent > 0 || offline.online === false ? (
+        <Pressable onPress={() => router.push("/(app)/outbox" as Href)} accessibilityRole="button" accessibilityLabel="Unsent entries">
+          <Card className="border border-amber-300">
+            <Text className="text-amber-900 text-base font-semibold">
+              {offline.online === false ? "No signal. " : ""}
+              {offline.unsent > 0 ? `${offline.unsent} unsent ${offline.unsent === 1 ? "entry" : "entries"}. Tap to see.` : "Entries will wait on this phone."}
+            </Text>
+          </Card>
+        </Pressable>
+      ) : null}
       {isBm && (los.data?.length ?? 0) > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2">
           {los.data!.map((lo) => {

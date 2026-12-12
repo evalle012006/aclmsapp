@@ -23,6 +23,7 @@ export default function AppLayout() {
       <Stack.Screen name="loan/new" options={{ title: "New loan application" }} />
       <Stack.Screen name="laf" options={{ title: "Client application" }} />
       <Stack.Screen name="ci" options={{ title: "CI investigation" }} />
+      <Stack.Screen name="outbox" options={{ title: "Unsent entries" }} />
     </Stack>
     </AppLockGate>
   );
