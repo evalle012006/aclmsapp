@@ -18,13 +18,30 @@ export class PasskeyCancelled extends Error {
   constructor() { super("Cancelled."); }
 }
 
-/** Signed in: add a passkey for this phone. */
-export async function addPasskey(): Promise<void> {
+export class PasswordRequired extends Error {
+  constructor() { super("Enter your current password."); }
+}
+
+/** Signed in: add a passkey for this phone. lms requires the current password (`password`);
+ *  wrong tries count toward the same 5-try, 15-minute lockout as the web login. */
+export async function addPasskey(password: string): Promise<void> {
+  if (!password) throw new PasswordRequired();
   const { data } = await api.get("/mobile/staff/passkey/register");
   if (!data?.success) throw new Error(data?.message ?? "Could not start.");
   const credential = await Passkeys.create(data.options);
   if (!credential) throw new PasskeyCancelled();
-  const { data: done } = await api.post("/mobile/staff/passkey/register", { credential, challengeToken: data.challengeToken, deviceName: deviceName() });
+  let done: any;
+  try {
+    // skipAuthRefresh: a 401 here is a wrong password; do not refresh and resend it.
+    ({ data: done } = await api.post(
+      "/mobile/staff/passkey/register",
+      { credential, challengeToken: data.challengeToken, deviceName: deviceName(), password },
+      { skipAuthRefresh: true } as any,
+    ));
+  } catch (e: any) {
+    if (e?.response?.data?.message) throw new Error(e.response.data.message);
+    throw e;
+  }
   if (!done?.success) throw new Error(done?.message ?? "The passkey was not saved.");
 }
 

@@ -1,7 +1,7 @@
 import { Text } from "@/components/AppText";
 import { BigButton } from "@/components/ui";
 import { useAuth } from "@/context/AuthContext";
-import { getErrorMessage } from "@/services/api";
+import { consumeSignOutReason, getErrorMessage } from "@/services/api";
 import { loginStaff } from "@/services/auth-service";
 import { loginWithPasskey, PasskeyCancelled, passkeysSupported } from "@/services/passkey";
 import type { StaffLoginResponse } from "@/types/api";
@@ -24,6 +24,12 @@ export default function LoginScreen() {
 
   useEffect(() => {
     getLastIdentifier().then((v) => v && setEmail(v));
+    // lms ended the session because the password was changed or must be changed.
+    const reason = consumeSignOutReason();
+    if (reason === "password_changed") setError("Password changed. Sign in again with your new password.");
+    else if (reason === "password_change_required") {
+      setError("Your password was changed or must be changed. Change it on the LMS website if asked, then sign in again.");
+    }
   }, []);
 
   // Shared by the password and passkey sign-in: same role and password-change rules.

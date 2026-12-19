@@ -62,6 +62,16 @@ export default function ProfileScreen() {
         <Row label="Collection" value={user?.transactionType} />
         {user?.role?.rep === 4 && <Row label="LO No." value={user?.loNo} />}
       </Card>
+      <Card>
+        <Pressable
+          onPress={() => router.push("/(app)/change-password" as Href)}
+          accessibilityRole="button"
+          className="flex-row justify-between items-center min-h-[48px]"
+        >
+          <Text className="text-gray-900 text-lg font-semibold">Change password</Text>
+          <Text className="text-brand-600 text-base font-semibold">Open →</Text>
+        </Pressable>
+      </Card>
       <PasskeyCard />
       <Card>
         <Text className="text-gray-900 text-lg font-bold mb-3">Text size</Text>
